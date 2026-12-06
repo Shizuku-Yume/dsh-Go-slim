@@ -1,0 +1,170 @@
+name: Build remote-only DSH Go
+
+# For every new upstream release: check out that tag, point the in-app updater at
+# THIS repository, leave the Linux rootfs out, build, sign with your key, publish
+# as a release with the same tag. The app's updater then finds it by itself.
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Upstream tag to build (empty = latest release)
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: ccch1mneyyy/dsh-go
+  GRADLE_OPTS: -Xmx3g -XX:MaxMetaspaceSize=768m -Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: slim
+
+      - name: Resolve upstream version
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-}"
+          [ -n "$tag" ] || tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$tag is already published here; nothing to do"
+            echo "todo=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "todo=true"
+            echo "tag=$tag"
+            echo "ver=${tag#v}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check out upstream at that tag
+        if: steps.v.outputs.todo == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UPSTREAM }}
+          ref: ${{ steps.v.outputs.tag }}
+          path: src
+          persist-credentials: false
+
+      - name: Download the upstream APK (runtime manifest, companion pack)
+        if: steps.v.outputs.todo == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+          VER: ${{ steps.v.outputs.ver }}
+        run: |
+          set -euo pipefail
+          mkdir -p upstream
+          gh release download "$TAG" --repo "$UPSTREAM" --dir upstream \
+            --pattern "dsh-go-${VER}-arm64.apk" --pattern SHA256SUMS
+          (cd upstream && sha256sum -c --ignore-missing SHA256SUMS)
+
+      - name: Patch updater repo, add runtime manifest and companion pack
+        if: steps.v.outputs.todo == 'true'
+        env:
+          VER: ${{ steps.v.outputs.ver }}
+        run: bash slim/scripts/prepare.sh src "upstream/dsh-go-${VER}-arm64.apk" "$GITHUB_REPOSITORY"
+
+      - uses: actions/setup-java@v4
+        if: steps.v.outputs.todo == 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Read the Flutter version upstream pins
+        if: steps.v.outputs.todo == 'true'
+        id: flutter
+        run: |
+          set -euo pipefail
+          v=$(grep -oP 'FLUTTER_VERSION="\$\{FLUTTER_VERSION:-\K[^}]+' src/tooling/setup-toolchain.sh)
+          [ -n "$v" ] || { echo "cannot read FLUTTER_VERSION" >&2; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - uses: subosito/flutter-action@v2
+        if: steps.v.outputs.todo == 'true'
+        with:
+          channel: stable
+          flutter-version: ${{ steps.flutter.outputs.version }}
+          cache: true
+
+      - name: Android SDK pieces Flutter's Gradle plugin expects
+        if: steps.v.outputs.todo == 'true'
+        run: |
+          set -euo pipefail
+          ext=$(find "$(dirname "$(dirname "$(command -v flutter)")")/packages/flutter_tools/gradle/src/main" -name 'FlutterExtension.*' -print -quit)
+          ndk=$(grep -oE 'ndkVersion[^"]*"[0-9.]+"' "$ext" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+          sdk=$(grep -oE 'compileSdkVersion[^0-9]*[0-9]+' "$ext" | grep -oE '[0-9]+$' | head -1)
+          sm="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sm" --licenses >/dev/null || true
+          "$sm" "platforms;android-${sdk}" "build-tools;${sdk}.0.0" "ndk;${ndk}" "cmake;3.22.1"
+
+      - name: Write the signing key
+        if: steps.v.outputs.todo == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?missing secret KEYSTORE_BASE64}"
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          cat > src/app/android/key.properties <<EOF
+          storeFile=$RUNNER_TEMP/release.jks
+          storePassword=$KEYSTORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+
+      - name: Build
+        if: steps.v.outputs.todo == 'true'
+        env:
+          VER: ${{ steps.v.outputs.ver }}
+        run: bash slim/scripts/build.sh src "$VER"
+
+      - name: Verify and name the release files
+        if: steps.v.outputs.todo == 'true'
+        env:
+          VER: ${{ steps.v.outputs.ver }}
+        run: |
+          set -euo pipefail
+          export BUILD_TOOLS="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
+          mkdir -p out
+          # The updater only recognises dsh-go-<version>-arm64.apk.
+          cp src/app/build/app/outputs/flutter-apk/app-arm64-release.apk "out/dsh-go-${VER}-arm64.apk"
+          bash slim/scripts/verify.sh "out/dsh-go-${VER}-arm64.apk" "$GITHUB_REPOSITORY"
+          (cd out && sha256sum "dsh-go-${VER}-arm64.apk" > SHA256SUMS)
+
+      - name: Publish
+        if: steps.v.outputs.todo == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+          VER: ${{ steps.v.outputs.ver }}
+        run: |
+          set -euo pipefail
+          # The update dialog renders the release body: reuse upstream's notes.
+          gh release view "$TAG" --repo "$UPSTREAM" --json body --jq .body > notes.md
+          gh release create "$TAG" "out/dsh-go-${VER}-arm64.apk" out/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --title "DSH Go $VER" --latest --notes-file notes.md
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks" src/app/android/key.properties

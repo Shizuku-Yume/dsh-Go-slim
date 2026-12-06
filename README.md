@@ -1,3 +1,5 @@
+> **dsh-Go-slim**：仅用作 SSH / Remote 客户端的精简版（不含手机本地 Linux 环境，约 80 MB），随上游版本自动构建，应用内更新读取本仓库的 Release。说明见 [slim/README.md](slim/README.md)。以下为上游 README。
+
 <p align="center">
   <b>简体中文</b> · <a href="README.en.md">English</a>
 </p>
