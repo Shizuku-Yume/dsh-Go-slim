@@ -1,0 +1,146 @@
+diff --git a/app/lib/remote/ssh/ssh_link.dart b/app/lib/remote/ssh/ssh_link.dart
+index 8a22b6d..ddcab96 100644
+--- a/app/lib/remote/ssh/ssh_link.dart
++++ b/app/lib/remote/ssh/ssh_link.dart
+@@ -4,6 +4,7 @@ import 'package:dsh_client/dsh_client.dart';
+ 
+ import '../../l10n/l10n.dart';
+ import '../link_status.dart';
++import 'isolated_ssh_transport.dart';
+ import 'local_forward.dart';
+ import 'remote_bootstrap.dart';
+ import 'ssh_host_config.dart';
+@@ -71,6 +72,7 @@ class SshHostLink implements HostLink {
+     this.tunnelProbeTimeout = const Duration(seconds: 10),
+     this.retryFirstOpen = true,
+   }) : _transportFactory = transportFactory ?? DartSshTransport.connect,
++       _useIsolate = transportFactory == null || identical(transportFactory, DartSshTransport.connect),
+        _connectClient = connectClient ?? _defaultConnector,
+        _backoff = backoff ?? Backoff() {
+     _kickSub = kicks?.listen((_) => kick());
+@@ -81,6 +83,7 @@ class SshHostLink implements HostLink {
+   final HostKeyPrompter? promptHostKey;
+   final HostKeyPinner? pinHostKey;
+   final SshTransportFactory _transportFactory;
++  final bool _useIsolate;
+   final DshClientConnector _connectClient;
+   final Backoff _backoff;
+   final Map<String, String> remoteEnvironment;
+@@ -104,6 +107,8 @@ class SshHostLink implements HostLink {
+   SshTransport? _connectingTransport;
+   Completer<SshTransport> _ready = Completer<SshTransport>();
+   LocalForwarder? _forwarder;
++  IsolatedSshWorker? _isolateWorker;
++  int? _isolatePort;
+   RemoteDshEndpoint? _endpoint;
+   DshClient? _client;
+   Future<DshClient>? _opening;
+@@ -130,7 +135,7 @@ class SshHostLink implements HostLink {
+   RemoteDshEndpoint? get endpoint => _endpoint;
+ 
+   /// The local forward port (null before the first tunnel).
+-  int? get localPort => _forwarder?.port;
++  int? get localPort => _isolatePort ?? _forwarder?.port;
+ 
+   /// Configured working directory with `~` resolved on the remote.
+   String? get resolvedWorkingDirectory => RemoteDshBootstrap.absolutePath(_config.workingDirectory, _endpoint?.home);
+@@ -212,7 +217,25 @@ class SshHostLink implements HostLink {
+     at(HostLinkStep.connect, detail: _config.address);
+     final secrets = await _loadSecrets();
+     _checkOpen();
+-    final transport = await _transportFactory(SshConnectParams.of(_config, secrets), (key) async {
++    Future<SshTransport> openTransport(SshConnectParams params, HostKeyCheck verifyHostKey) async {
++      if (!_useIsolate) return _transportFactory(params, verifyHostKey);
++      var worker = _isolateWorker;
++      if (worker == null || worker.isDisposed) {
++        worker = await IsolatedSshWorker.spawn();
++        if (_closed) {
++          await worker.dispose();
++          throw StateError('link closed');
++        }
++        _isolateWorker = worker;
++        if (_isolatePort != null) {
++          _isolatePort = null;
++          _needsRelogin = true;
++        }
++      }
++      return worker.connect(params, verifyHostKey);
++    }
++
++    final transport = await openTransport(SshConnectParams.of(_config, secrets), (key) async {
+       if (_closed) return false;
+       at(HostLinkStep.verifyHostKey, detail: '${key.shortType} ${key.fingerprint}');
+       switch (checkHostKey(_config, key)) {
+@@ -293,7 +316,16 @@ class SshHostLink implements HostLink {
+       _checkOpen();
+       final previous = _endpoint;
+       _endpoint = endpoint;
+-      if (_forwarder == null) {
++      if (_useIsolate) {
++        final prevPort = _isolatePort;
++        final port = await _isolateWorker!.bindForwarder(
++          remotePort: endpoint.port,
++          tunnelProbeTimeout: tunnelProbeTimeout,
++        );
++        if (_closed) throw StateError('link closed');
++        _isolatePort = port;
++        if (prevPort != null && prevPort != port) _needsRelogin = true;
++      } else if (_forwarder == null) {
+         final forwarder = await LocalForwarder.bind(_openChannel);
+         if (_closed) {
+           await forwarder.close();
+@@ -339,7 +371,7 @@ class SshHostLink implements HostLink {
+     final DshClient client;
+     try {
+       client = await _connectClient(
+-        baseUri: Uri(scheme: 'http', host: '127.0.0.1', port: _forwarder!.port),
++        baseUri: Uri(scheme: 'http', host: '127.0.0.1', port: localPort!),
+         token: endpoint.token,
+         hostHeader: endpoint.authority,
+       );
+@@ -400,6 +432,9 @@ class SshHostLink implements HostLink {
+ 
+   void _installTransport(SshTransport transport) {
+     _transport = transport;
++    if (_useIsolate && transport is IsolatedSshTransport && _endpoint != null) {
++      _isolateWorker?.activateTransport(transport.id, _endpoint!.port);
++    }
+     if (!_ready.isCompleted) _ready.complete(transport);
+     unawaited(
+       transport.done.then((_) {
+@@ -424,7 +459,11 @@ class SshHostLink implements HostLink {
+     _transport = null;
+     if (_ready.isCompleted) _ready = Completer<SshTransport>();
+     transport?.close();
+-    _forwarder?.dropConnections();
++    if (_useIsolate) {
++      _isolateWorker?.dropConnections(transport is IsolatedSshTransport ? transport.id : null);
++    } else {
++      _forwarder?.dropConnections();
++    }
+   }
+ 
+   /// Channels for the forwarder: waits (bounded) for a live SSH connection.
+@@ -628,6 +667,9 @@ class SshHostLink implements HostLink {
+     await _kickSub?.cancel();
+     await _muxSub?.cancel();
+     _teardownTransport();
++    await _isolateWorker?.dispose();
++    _isolateWorker = null;
++    _isolatePort = null;
+     await _forwarder?.close();
+     _forwarder = null;
+     final client = _client;
+diff --git a/app/lib/ui/chat/render/markdown_image.dart b/app/lib/ui/chat/render/markdown_image.dart
+index f6046a3..d5fdd21 100644
+--- a/app/lib/ui/chat/render/markdown_image.dart
++++ b/app/lib/ui/chat/render/markdown_image.dart
+@@ -316,7 +316,7 @@ class EngineImageReader implements WorkspaceImageReader {
+ /// Largest engine image held in memory between reads. These hold their bytes,
+ /// unlike workspace images (a file handle): small assets such as emoji repeat
+ /// in a chat, and anything bigger is read again when it scrolls back.
+-const maxHeldEngineImageBytes = 256 * 1024;
++const maxHeldEngineImageBytes = 4 * 1024 * 1024;
+ 
+ /// Images from the engine's own address; one cache per connection, at most
+ /// 8 MiB of bytes.
