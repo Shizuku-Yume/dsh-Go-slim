@@ -139,7 +139,7 @@ final pushRelayViewSyncProvider = Provider<void>((ref) {
   final host = ref.watch(activeHostProvider);
   final sessionId = ref.watch(currentSessionProvider);
   final foreground = ref.watch(appForegroundProvider);
-  final hostId = host.isLocal ? null : host.sshId;
+  final hostId = host.kind == HostKind.ssh ? host.id : null;
   unawaited(
     PushRelayChannel.setActiveView(
       hostId: hostId,
