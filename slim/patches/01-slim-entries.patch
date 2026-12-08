@@ -43,6 +43,92 @@ index 3c4226a..fc87c3b 100644
    if (settingsPageForLink(id, sessionId: sessionId) case final page?) return page;
    if (id == companionPageLink) return const CompanionPage(sections: true);
    if (_registeredPages[id] case final page?) return page();
+diff --git a/app/lib/pets/pet_overlay_bridge.dart b/app/lib/pets/pet_overlay_bridge.dart
+index 693655a..2f8a739 100644
+--- a/app/lib/pets/pet_overlay_bridge.dart
++++ b/app/lib/pets/pet_overlay_bridge.dart
+@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
+ import '../companion/companion_float.dart';
++import '../slim/slim_flags.dart';
+ import '../state/android_features.dart';
+ import '../state/live_activity_state.dart';
+ import '../state/notify_state.dart';
+@@ -26,10 +27,18 @@ final petOverlayPushProvider = Provider<Future<void> Function(PetState state)>(
+ /// change (equal states are not pushed twice). Failures are dropped: no
+ /// native side in tests, or the overlay is off.
+ final petOverlayBridgeProvider = Provider<void>((ref) {
+-  ref.watch(companionFloatProvider.notifier);
+-  ref.watch(petOverlayActionBridgeProvider);
+   // The status bar's live activity tells the same state in words.
+   ref.watch(liveActivityBridgeProvider);
++  if (kSlimBuild) {
++    unawaited(() async {
++      try {
++        await ref.read(petOverlayChannelProvider).setEnabled(false);
++      } catch (_) {}
++    }());
++    return;
++  }
++  ref.watch(companionFloatProvider.notifier);
++  ref.watch(petOverlayActionBridgeProvider);
+   // 停止 on the iOS live activity is the pet's own stop, with its checks.
+   if (ref.read(operatingSystemProvider) == 'ios') {
+     ref
+diff --git a/app/lib/state/quick_panel_state.dart b/app/lib/state/quick_panel_state.dart
+index b166ee5..a9a78f6 100644
+--- a/app/lib/state/quick_panel_state.dart
++++ b/app/lib/state/quick_panel_state.dart
+@@ -5,13 +5,14 @@
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ import 'package:shared_preferences/shared_preferences.dart';
+ 
++import '../slim/slim_flags.dart';
+ import 'drawer_destination.dart';
+ 
+ class QuickPanelPrefs {
+   const QuickPanelPrefs({this.swipe = true, this.items = defaultItems});
+ 
+   /// What an install that never chose anything lists.
+-  static const defaultItems = [DrawerDestination.plugins, DrawerDestination.engine, DrawerDestination.settings];
++  static const defaultItems = [DrawerDestination.plugins, if (!kSlimBuild) DrawerDestination.engine, DrawerDestination.settings];
+ 
+   /// A left swipe over the chat opens the panel.
+   final bool swipe;
+@@ -48,7 +49,10 @@ class QuickPanelController extends Notifier<QuickPanelPrefs> {
+         // An id no destination answers to (one that was removed) is dropped.
+         items: stored == null
+             ? QuickPanelPrefs.defaultItems
+-            : {for (final id in stored) ?DrawerDestination.values.asNameMap()[id]}.toList(),
++            : {
++                for (final id in stored)
++                  if (!kSlimBuild || id != DrawerDestination.engine.name) ?DrawerDestination.values.asNameMap()[id],
++              }.toList(),
+       );
+     } catch (_) {
+       // No preferences backend: the defaults, for this run.
+diff --git a/app/lib/ui/agents/header_agents.dart b/app/lib/ui/agents/header_agents.dart
+index 55f0f13..816644f 100644
+--- a/app/lib/ui/agents/header_agents.dart
++++ b/app/lib/ui/agents/header_agents.dart
+@@ -12,6 +12,7 @@ import 'package:flutter/material.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
+ import '../../l10n/l10n.dart';
++import '../../slim/slim_flags.dart';
+ import '../../state/agents_state.dart';
+ import '../../state/sessions_state.dart';
+ import '../common/fluid_bits.dart';
+@@ -87,7 +88,7 @@ class HeaderTrailingSlot extends ConsumerWidget {
+     final current = ref.watch(_currentAgentsProvider);
+     final agents = current?.$2;
+     final key = agents == null ? null : HeaderAgentsKey(sessionId: current!.$1, agents: agents);
+-    final showsKey = agents != null && (agents.hasTeam || agents.children > 0);
++    final showsKey = !kSlimBuild && agents != null && (agents.hasTeam || agents.children > 0);
+     return Row(
+       mainAxisSize: MainAxisSize.min,
+       children: [
 diff --git a/app/lib/ui/chat/chat_screen.dart b/app/lib/ui/chat/chat_screen.dart
 index 23b0410..911ccf9 100644
 --- a/app/lib/ui/chat/chat_screen.dart
@@ -167,6 +253,91 @@ index 40dc61f..19b9c44 100644
      final mode = ref.watch(appModeProvider);
      final launched = ref.watch(modeLaunchedProvider);
      if (launched) return widget.child;
+diff --git a/app/lib/ui/onboarding/runtime_choice.dart b/app/lib/ui/onboarding/runtime_choice.dart
+index 0ce45fc..0651a35 100644
+--- a/app/lib/ui/onboarding/runtime_choice.dart
++++ b/app/lib/ui/onboarding/runtime_choice.dart
+@@ -10,6 +10,7 @@ import '../../l10n/l10n.dart';
+ import '../../performance/performance_state.dart';
+ import '../../runtime/local_footprint.dart';
+ import '../../runtime/runtime_state.dart';
++import '../../slim/slim_flags.dart';
+ import '../common/pressable.dart';
+ import '../theme/app_icons.dart';
+ import '../theme/theme.dart';
+@@ -65,7 +66,7 @@ class _RuntimeChoiceViewState extends ConsumerState<RuntimeChoiceView> {
+     final l10n = context.l10n;
+     final footprint = ref.watch(localFootprintProvider).value;
+     final light = ref.watch(performanceDefaultsProvider).recommendRemote;
+-    final available = ref.watch(localRuntimeProvider.select((s) => s.available));
++    final available = !kSlimBuild && ref.watch(localRuntimeProvider.select((s) => s.available));
+     final suggested = !available || light || footprint?.suggestRemote == true
+         ? RuntimeOption.remote
+         : RuntimeOption.local;
+@@ -74,7 +75,7 @@ class _RuntimeChoiceViewState extends ConsumerState<RuntimeChoiceView> {
+         : available
+         ? _picked ?? suggested
+         : RuntimeOption.remote;
+-    final onTavern = widget.onTavern;
++    final onTavern = kSlimBuild ? null : widget.onTavern;
+     final colors = DshColors.of(context);
+ 
+     final String localDetail;
+@@ -100,16 +101,18 @@ class _RuntimeChoiceViewState extends ConsumerState<RuntimeChoiceView> {
+           message: l10n.localEnvChooseMessage,
+         ),
+         const SizedBox(height: 28),
+-        RuntimeOptionCard(
+-          key: const ValueKey('runtime-option-local'),
+-          icon: AppIcons.thisPhone,
+-          title: l10n.commonThisPhone,
+-          detail: localDetail,
+-          detailColor: localWarn ? colors.warning : null,
+-          selected: selected == RuntimeOption.local,
+-          onTap: available ? () => setState(() => _picked = RuntimeOption.local) : null,
+-        ),
+-        const SizedBox(height: RuntimeOptionCard.gap),
++        if (!kSlimBuild) ...[
++          RuntimeOptionCard(
++            key: const ValueKey('runtime-option-local'),
++            icon: AppIcons.thisPhone,
++            title: l10n.commonThisPhone,
++            detail: localDetail,
++            detailColor: localWarn ? colors.warning : null,
++            selected: selected == RuntimeOption.local,
++            onTap: available ? () => setState(() => _picked = RuntimeOption.local) : null,
++          ),
++          const SizedBox(height: RuntimeOptionCard.gap),
++        ],
+         RuntimeOptionCard(
+           key: const ValueKey('runtime-option-remote'),
+           icon: AppIcons.computer,
+diff --git a/app/lib/ui/pets/pet_stage.dart b/app/lib/ui/pets/pet_stage.dart
+index 42bd69b..5d0bc4d 100644
+--- a/app/lib/ui/pets/pet_stage.dart
++++ b/app/lib/ui/pets/pet_stage.dart
+@@ -27,6 +27,7 @@ import '../../pets/pet_prefs.dart';
+ import '../../pets/pet_sheets.dart';
+ import '../../pets/pet_signals.dart';
+ import '../../pets/pet_state.dart';
++import '../../slim/slim_flags.dart';
+ import '../../state/chat_state.dart';
+ import '../../state/hosts_state.dart';
+ import '../../state/sessions_state.dart';
+@@ -195,9 +196,10 @@ class _PetStageState extends ConsumerState<PetStage> {
+                 sessionId: widget.sessionId,
+                 child: KeyedSubtree(key: _content, child: widget.child),
+               ),
+-              Positioned.fill(
+-                child: PetLayer(registry: _registry, aside: widget.aside, scrolling: _scrolling, onReveal: _reveal),
+-              ),
++              if (!kSlimBuild)
++                Positioned.fill(
++                  child: PetLayer(registry: _registry, aside: widget.aside, scrolling: _scrolling, onReveal: _reveal),
++                ),
+             ],
+           ),
+         ),
 diff --git a/app/lib/ui/remote/host_switcher.dart b/app/lib/ui/remote/host_switcher.dart
 index 72a38f6..a8fda25 100644
 --- a/app/lib/ui/remote/host_switcher.dart
@@ -196,6 +367,115 @@ index 72a38f6..a8fda25 100644
                    SettingsTile(
                      icon: AppIcons.pet,
                      tinted: false,
+diff --git a/app/lib/ui/settings/about_page.dart b/app/lib/ui/settings/about_page.dart
+index 4094303..bda853c 100644
+--- a/app/lib/ui/settings/about_page.dart
++++ b/app/lib/ui/settings/about_page.dart
+@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
+ import '../../l10n/l10n.dart';
++import '../../slim/slim_flags.dart';
+ import '../../state/app_info.dart';
+ import '../../state/star_prompt.dart' show starLinkOpenerProvider;
+ import '../../state/update_state.dart';
+@@ -45,13 +46,14 @@ class AboutPage extends ConsumerWidget {
+               value: Text(version, style: AppType.tabular(theme.textTheme.bodyMedium!)),
+             ),
+             const AppUpdateTiles(),
+-            SettingsTile(
+-              key: const ValueKey('settings-star'),
+-              spot: Spots.star,
+-              onTap: () => unawaited(
+-                openStarProject(ProviderScope.containerOf(context, listen: false), ScaffoldMessenger.maybeOf(context)),
++            if (!kSlimBuild)
++              SettingsTile(
++                key: const ValueKey('settings-star'),
++                spot: Spots.star,
++                onTap: () => unawaited(
++                  openStarProject(ProviderScope.containerOf(context, listen: false), ScaffoldMessenger.maybeOf(context)),
++                ),
+               ),
+-            ),
+             SettingsTile(
+               spot: Spots.licenses,
+               onTap: () => showLicensePage(
+@@ -64,29 +66,52 @@ class AboutPage extends ConsumerWidget {
+             ),
+           ],
+         ),
+-        SettingsSection(
+-          title: l10n.hubAboutAuthor,
+-          children: [
+-            const SettingsTile(title: AppInfo.author),
+-            _authorLink(
+-              context,
+-              ref,
+-              'about-author-bilibili',
+-              l10n.hubAboutBilibili,
+-              AppInfo.authorBilibiliName,
+-              AppInfo.authorBilibiliUrl,
+-            ),
+-            _authorLink(context, ref, 'about-author-x', l10n.hubAboutX, AppInfo.authorXHandle, AppInfo.authorXUrl),
+-            _authorLink(
+-              context,
+-              ref,
+-              'about-author-github',
+-              l10n.hubAboutGithub,
+-              '@${AppInfo.author}',
+-              AppInfo.authorGithubUrl,
+-            ),
+-          ],
+-        ),
++        if (kSlimBuild)
++          SettingsSection(
++            title: '项目仓库',
++            children: [
++              _authorLink(
++                context,
++                ref,
++                'about-slim-repo',
++                '当前仓库',
++                'Shizuku-Yume/dsh-Go-slim',
++                'https://github.com/Shizuku-Yume/dsh-Go-slim',
++              ),
++              _authorLink(
++                context,
++                ref,
++                'about-upstream-repo',
++                '原仓库',
++                'ccch1mneyyy/dsh-go',
++                'https://github.com/ccch1mneyyy/dsh-go',
++              ),
++            ],
++          )
++        else
++          SettingsSection(
++            title: l10n.hubAboutAuthor,
++            children: [
++              const SettingsTile(title: AppInfo.author),
++              _authorLink(
++                context,
++                ref,
++                'about-author-bilibili',
++                l10n.hubAboutBilibili,
++                AppInfo.authorBilibiliName,
++                AppInfo.authorBilibiliUrl,
++              ),
++              _authorLink(context, ref, 'about-author-x', l10n.hubAboutX, AppInfo.authorXHandle, AppInfo.authorXUrl),
++              _authorLink(
++                context,
++                ref,
++                'about-author-github',
++                l10n.hubAboutGithub,
++                '@${AppInfo.author}',
++                AppInfo.authorGithubUrl,
++              ),
++            ],
++          ),
+         Padding(
+           padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+           child: Column(
 diff --git a/app/lib/ui/settings/interface_page.dart b/app/lib/ui/settings/interface_page.dart
 index 9abb0ac..4f909f3 100644
 --- a/app/lib/ui/settings/interface_page.dart
@@ -240,8 +520,33 @@ index 9abb0ac..4f909f3 100644
          SettingsSection(
            title: l10n.hubInterfaceHome,
            spot: Spots.uiMode,
+diff --git a/app/lib/ui/settings/quick_panel_items_sheet.dart b/app/lib/ui/settings/quick_panel_items_sheet.dart
+index fe63810..dbccdad 100644
+--- a/app/lib/ui/settings/quick_panel_items_sheet.dart
++++ b/app/lib/ui/settings/quick_panel_items_sheet.dart
+@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
+ import '../../l10n/l10n.dart';
++import '../../slim/slim_flags.dart';
+ import '../../state/quick_panel_state.dart';
+ import '../common/app_sheet.dart';
+ import '../common/list_page_row.dart';
+@@ -30,9 +31,10 @@ class _QuickPanelItemsSheetState extends ConsumerState<QuickPanelItemsSheet> {
+   /// Every destination as the rows stand: what's stored first, in its order,
+   /// then the rest. Only the ticked ones' order is stored.
+   late final List<DrawerDestination> _rows = [
+-    ...ref.read(quickPanelProvider).items,
++    for (final d in ref.read(quickPanelProvider).items)
++      if (!kSlimBuild || d != DrawerDestination.engine) d,
+     for (final d in DrawerDestination.values)
+-      if (!ref.read(quickPanelProvider).items.contains(d)) d,
++      if ((!kSlimBuild || d != DrawerDestination.engine) && !ref.read(quickPanelProvider).items.contains(d)) d,
+   ];
+   late final Set<DrawerDestination> _ticked = {...ref.read(quickPanelProvider).items};
+ 
 diff --git a/app/lib/ui/settings/search/settings_search.dart b/app/lib/ui/settings/search/settings_search.dart
-index 78d7f1b..65b92f6 100644
+index 78d7f1b..f59734d 100644
 --- a/app/lib/ui/settings/search/settings_search.dart
 +++ b/app/lib/ui/settings/search/settings_search.dart
 @@ -4,6 +4,7 @@
@@ -256,7 +561,7 @@ index 78d7f1b..65b92f6 100644
      if (q.isEmpty) return const [];
      final hits = <SearchHit>[];
      for (final entry in _spots) {
-+      if (kSlimBuild && slimHiddenSettingsPageNames.contains(entry.spot.page.name)) continue;
++      if (kSlimBuild && (entry.spot == Spots.star || slimHiddenSettingsPageNames.contains(entry.spot.page.name))) continue;
        final best = _best(q, entry.langs);
        if (best == null) continue;
        hits.add(

@@ -8,10 +8,9 @@ import '../state/chat_state.dart';
 import '../ui/chat/run_info.dart';
 
 enum LiveChipMode {
-  clock('clock', '计时'),
-  step('step', '步数'),
   status('status', '状态'),
-  minimal('minimal', '极简');
+  clock('clock', '计时'),
+  step('step', '步数');
 
   const LiveChipMode(this.wire, this.label);
 
@@ -19,10 +18,9 @@ enum LiveChipMode {
   final String label;
 
   static LiveChipMode parse(String? raw) => switch (raw) {
+        'clock' => LiveChipMode.clock,
         'step' => LiveChipMode.step,
-        'status' => LiveChipMode.status,
-        'minimal' => LiveChipMode.minimal,
-        _ => LiveChipMode.clock,
+        _ => LiveChipMode.status,
       };
 }
 
@@ -32,7 +30,7 @@ class LiveChipModeController extends Notifier<LiveChipMode> {
   @override
   LiveChipMode build() {
     unawaited(_restore());
-    return LiveChipMode.clock;
+    return LiveChipMode.status;
   }
 
   Future<void> _restore() async {
@@ -70,6 +68,19 @@ class LiveTurnDetails {
   final int todoDone;
   final int todoTotal;
   final DateTime? turnStart;
+
+  @override
+  bool operator ==(Object other) =>
+      other is LiveTurnDetails &&
+      other.stepCount == stepCount &&
+      other.modelName == modelName &&
+      other.activityLine == activityLine &&
+      other.todoDone == todoDone &&
+      other.todoTotal == todoTotal &&
+      other.turnStart == turnStart;
+
+  @override
+  int get hashCode => Object.hash(stepCount, modelName, activityLine, todoDone, todoTotal, turnStart);
 }
 
 String _shortModelName(String? raw) {
