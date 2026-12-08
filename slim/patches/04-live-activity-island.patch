@@ -1,0 +1,516 @@
+diff --git a/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/LiveActivity.kt b/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/LiveActivity.kt
+index c2dff19..6e1b965 100644
+--- a/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/LiveActivity.kt
++++ b/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/LiveActivity.kt
+@@ -58,6 +58,7 @@ import io.github.ccch1mneyyy.dsh_app.theme.ThemeAccent
+  * (「用系统灵动岛显示」, ControlOverlay).
+  */
+ object LiveActivity {
++    const val ACTION_LIVE_STOP = "io.github.ccch1mneyyy.dsh_app.LIVE_STOP"
+     const val CHANNEL = "dsh-live"
+     const val ID = 3083
+ 
+@@ -87,6 +88,17 @@ object LiveActivity {
+     /** Unknown at start: a post of an earlier process may still be up. */
+     private var posted = true
+     private var postedAt = 0L
++    private val clockTick: Runnable = object : Runnable {
++        override fun run() {
++            val ctx = app ?: return
++            val cur = shown ?: return
++            if (!posted || cur.kind != LiveContent.Kind.RUNNING || cur.sinceMs == null || cur.chipMode != "clock") {
++                return
++            }
++            runCatching { post(ctx, cur) }
++            handler.postDelayed(this, 1000L)
++        }
++    }
+     private var phoneTask = 0L
+     private var phoneSince = 0L
+     private var portraitKey: String? = null
+@@ -251,6 +263,7 @@ object LiveActivity {
+         }
+         if (content == null) {
+             handler.removeCallbacks(repost)
++            handler.removeCallbacks(clockTick)
+             if (posted) nm(ctx).cancel(ID)
+             posted = false
+             shown = null
+@@ -262,7 +275,11 @@ object LiveActivity {
+         shown = content
+         postedAt = SystemClock.elapsedRealtime()
+         handler.removeCallbacks(repost)
++        handler.removeCallbacks(clockTick)
+         if (!content.ending) handler.postDelayed(repost, REFRESH_MS)
++        if (content.kind == LiveContent.Kind.RUNNING && content.sinceMs != null && content.chipMode == "clock") {
++            handler.postDelayed(clockTick, 1000L)
++        }
+     }
+ 
+     private fun phoneContent(ctx: Context): LiveContent? {
+@@ -300,7 +317,7 @@ object LiveActivity {
+         val builder = Notification.Builder(ctx, CHANNEL)
+             .setSmallIcon(R.drawable.ic_stat_dsh)
+             .setColor(color)
+-            .setContentTitle(PhoneNotificationMarker.label(c.title))
++            .setContentTitle(if (c.kind == LiveContent.Kind.PHONE) PhoneNotificationMarker.label(c.title) else c.title)
+             .setContentText(c.text.ifEmpty { null })
+             .setOngoing(true)
+             .setOnlyAlertOnce(true)
+@@ -310,20 +327,27 @@ object LiveActivity {
+             .setContentIntent(openIntent(ctx, c))
+             .setTimeoutAfter(if (c.ending) ENDING_TIMEOUT_MS else TIMEOUT_MS)
+             .addExtras(Bundle().apply { putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true) })
++        c.subText?.takeIf { it.isNotEmpty() }?.let(builder::setSubText)
+         val since = c.sinceMs
+         if (since != null && !c.ending) builder.setWhen(since).setShowWhen(true).setUsesChronometer(true) else builder.setShowWhen(false)
+         picture?.let(builder::setLargeIcon)
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+             builder.setStyle(
+                 if (c.busy) {
+-                    Notification.ProgressStyle()
+-                        .setProgressSegments(listOf(Notification.ProgressStyle.Segment(1).setColor(color)))
+-                        .setProgressIndeterminate(true)
++                    val ps = Notification.ProgressStyle()
++                    if (c.todoTotal > 0) {
++                        ps.setProgressSegments(listOf(Notification.ProgressStyle.Segment(c.todoTotal).setColor(color)))
++                            .setProgress(c.todoDone.coerceIn(0, c.todoTotal))
++                    } else {
++                        ps.setProgressSegments(listOf(Notification.ProgressStyle.Segment(1).setColor(color)))
++                            .setProgressIndeterminate(true)
++                    }
++                    ps
+                 } else {
+                     Notification.BigTextStyle().bigText(c.text)
+                 },
+             )
+-            c.chipWords?.let(builder::setShortCriticalText)
++            c.resolvedChipText(System.currentTimeMillis())?.let(builder::setShortCriticalText)
+         } else if (c.busy) {
+             builder.setProgress(0, 0, true)
+         } else {
+@@ -342,6 +366,22 @@ object LiveActivity {
+                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+             )
+             builder.addAction(Notification.Action.Builder(null, PhoneNotificationMarker.label(AppStrings.get(ctx, R.string.service_stop_phone)), stop).build())
++        } else if (c.kind == LiveContent.Kind.RUNNING || c.kind == LiveContent.Kind.WAITING) {
++            builder.addAction(Notification.Action.Builder(null, "查看对话", openIntent(ctx, c)).build())
++            if (c.kind == LiveContent.Kind.RUNNING && c.canStop && c.sessionId != null && c.host != null) {
++                val stopIntent = Intent(ctx, NotifyActionReceiver::class.java).apply {
++                    action = ACTION_LIVE_STOP
++                    putExtra("host", c.host)
++                    putExtra("sessionId", c.sessionId)
++                }
++                val stopPending = PendingIntent.getBroadcast(
++                    ctx,
++                    ID + 3,
++                    stopIntent,
++                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
++                )
++                builder.addAction(Notification.Action.Builder(null, "停止", stopPending).build())
++            }
+         }
+         val icon = picture?.let(Icon::createWithBitmap) ?: Icon.createWithResource(ctx, R.mipmap.ic_launcher)
+         XiaomiFocus.apply(ctx, builder, c, icon)
+@@ -353,10 +393,12 @@ object LiveActivity {
+         val builder = Notification.Builder(ctx, CHANNEL)
+             .setSmallIcon(R.drawable.ic_stat_dsh)
+             .setColor(color)
+-            .setContentTitle(PhoneNotificationMarker.label(AppStrings.APP_NAME))
++            .setContentTitle(if (c.kind == LiveContent.Kind.PHONE) PhoneNotificationMarker.label(AppStrings.APP_NAME) else AppStrings.APP_NAME)
+             .setContentText(c.publicText)
+             .setOngoing(true)
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) c.chipWords?.let(builder::setShortCriticalText)
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
++            c.resolvedChipText(System.currentTimeMillis())?.let(builder::setShortCriticalText)
++        }
+         return builder.build()
+     }
+ 
+diff --git a/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/LiveContent.kt b/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/LiveContent.kt
+index 1e880b6..61e431d 100644
+--- a/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/LiveContent.kt
++++ b/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/LiveContent.kt
+@@ -33,6 +33,12 @@ data class LiveContent(
+     val phonePaused: Boolean = false,
+     /** Phone control: the app whose icon goes with it (the island shows it), once there is one; null: the pet or DSH's own. */
+     val iconApp: String? = null,
++    val chipMode: String = "clock",
++    val subText: String? = null,
++    val stepCount: Int = 0,
++    val todoDone: Int = 0,
++    val todoTotal: Int = 0,
++    val canStop: Boolean = false,
+ ) {
+     enum class Kind(val wire: String) {
+         PHONE("phone"),
+@@ -55,6 +61,33 @@ data class LiveContent(
+     /** The status bar chip's words; null while a run counts up, so the chip shows its clock. */
+     val chipWords: String? get() = if (kind == Kind.RUNNING && sinceMs != null) null else chip
+ 
++    fun resolvedChipText(nowMs: Long): String? {
++        if (kind != Kind.RUNNING) return chip
++        return when (chipMode) {
++            "minimal" -> "●"
++            "status" -> chip ?: "运行中"
++            "step" -> when {
++                todoTotal > 0 -> "$todoDone/$todoTotal"
++                stepCount > 0 -> "第${stepCount}步"
++                sinceMs != null -> formatClock(nowMs - sinceMs)
++                else -> chip ?: "运行中"
++            }
++            else -> if (sinceMs != null) formatClock(nowMs - sinceMs) else (chip ?: "运行中")
++        }
++    }
++
++    private fun formatClock(elapsedMs: Long): String {
++        val totalSec = (elapsedMs.coerceAtLeast(0L) / 1000L)
++        val h = totalSec / 3600L
++        val m = (totalSec % 3600L) / 60L
++        val s = totalSec % 60L
++        return if (h > 0) {
++            "%d:%02d:%02d".format(h, m, s)
++        } else {
++            "%d:%02d".format(m, s)
++        }
++    }
++
+     companion object {
+         /** The agent's live activity as Dart sends it; null for a missing or malformed one. */
+         fun fromMap(m: Map<*, *>?): LiveContent? {
+@@ -74,6 +107,12 @@ data class LiveContent(
+                 sessionId = str("sessionId", 200),
+                 host = str("host", 400),
+                 eventId = str("eventId", 200),
++                chipMode = str("chipMode", 16) ?: "clock",
++                subText = str("subText", TEXT_MAX),
++                stepCount = (m["stepCount"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
++                todoDone = (m["todoDone"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
++                todoTotal = (m["todoTotal"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
++                canStop = (m["canStop"] as? Boolean) ?: false,
+             )
+         }
+ 
+diff --git a/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/NotifyActionReceiver.kt b/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/NotifyActionReceiver.kt
+index b632b4d..2ad4169 100644
+--- a/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/NotifyActionReceiver.kt
++++ b/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/NotifyActionReceiver.kt
+@@ -7,6 +7,20 @@ import android.content.Intent
+ /** The approval buttons on chat notifications (not exported: only our own PendingIntents reach it). */
+ class NotifyActionReceiver : BroadcastReceiver() {
+     override fun onReceive(context: Context, intent: Intent) {
++        if (intent.action == LiveActivity.ACTION_LIVE_STOP) {
++            val host = intent.getStringExtra("host").orEmpty()
++            val sessionId = intent.getStringExtra("sessionId").orEmpty()
++            if (sessionId.isNotEmpty()) {
++                NotifyPlugin.dispatchAction(
++                    mapOf(
++                        "kind" to "live-stop",
++                        "host" to host,
++                        "sessionId" to sessionId,
++                    ),
++                )
++            }
++            return
++        }
+         ChatNotifier(context.applicationContext).receiveAction(intent)
+     }
+ }
+diff --git a/app/lib/notify/live_activity.dart b/app/lib/notify/live_activity.dart
+index dca955d..0e1eec2 100644
+--- a/app/lib/notify/live_activity.dart
++++ b/app/lib/notify/live_activity.dart
+@@ -20,6 +20,7 @@ import 'package:flutter/foundation.dart';
+ import '../l10n/l10n.dart';
+ import '../pets/pet_mood.dart';
+ import '../pets/pet_state.dart';
++import '../live_island/live_island_prefs.dart';
+ import 'chat_alerts.dart' show alertTitle;
+ 
+ enum LiveKind { running, waiting, done, failed }
+@@ -37,6 +38,12 @@ class LiveActivity {
+     this.since,
+     this.target,
+     this.eventId,
++    this.chipMode = 'clock',
++    this.subText,
++    this.stepCount = 0,
++    this.todoDone = 0,
++    this.todoTotal = 0,
++    this.canStop = false,
+   });
+ 
+   final LiveKind kind;
+@@ -62,6 +69,12 @@ class LiveActivity {
+ 
+   /// The request it waits on.
+   final String? eventId;
++  final String chipMode;
++  final String? subText;
++  final int stepCount;
++  final int todoDone;
++  final int todoTotal;
++  final bool canStop;
+ 
+   Map<String, Object?> toMap() => {
+     'kind': kind.name,
+@@ -73,6 +86,12 @@ class LiveActivity {
+     'sinceMs': ?since?.millisecondsSinceEpoch,
+     if (target case final target?) ...target.toMap(),
+     'eventId': ?eventId,
++    'chipMode': chipMode,
++    'subText': ?subText,
++    'stepCount': stepCount,
++    'todoDone': todoDone,
++    'todoTotal': todoTotal,
++    'canStop': canStop,
+   };
+ 
+   @override
+@@ -86,10 +105,32 @@ class LiveActivity {
+       other.mood == mood &&
+       other.since == since &&
+       other.target == target &&
+-      other.eventId == eventId;
++      other.eventId == eventId &&
++      other.chipMode == chipMode &&
++      other.subText == subText &&
++      other.stepCount == stepCount &&
++      other.todoDone == todoDone &&
++      other.todoTotal == todoTotal &&
++      other.canStop == canStop;
+ 
+   @override
+-  int get hashCode => Object.hash(kind, title, text, chip, publicText, mood, since, target, eventId);
++  int get hashCode => Object.hash(
++        kind,
++        title,
++        text,
++        chip,
++        publicText,
++        mood,
++        since,
++        target,
++        eventId,
++        chipMode,
++        subText,
++        stepCount,
++        todoDone,
++        todoTotal,
++        canStop,
++      );
+ 
+   @override
+   String toString() => 'LiveActivity(${kind.name} "$title" · $text)';
+@@ -108,6 +149,9 @@ LiveActivity? liveActivityOf({
+   Map<PetTarget, String> titles = const {},
+   bool showDone = true,
+   bool showFailed = true,
++  LiveTurnDetails? details,
++  String chipMode = 'clock',
++  bool canStop = false,
+ }) {
+   final l10n = appL10n;
+   final roots = {for (final r in runs) PetTarget(r.host, r.root)};
+@@ -143,7 +187,17 @@ LiveActivity? liveActivityOf({
+   // More conversations than the one it names: 「· 3 个对话在跑」.
+   String counted(String line) => roots.length > 1 ? '$line · ${l10n.liveRunsCount(roots.length)}' : line;
+ 
+-  LiveActivity make(LiveKind kind, String text, String chip, String publicText, {String? eventId}) => LiveActivity(
++  LiveActivity make(
++    LiveKind kind,
++    String text,
++    String chip,
++    String publicText, {
++    String? eventId,
++    String? subText,
++    int stepCount = 0,
++    int todoDone = 0,
++    int todoTotal = 0,
++  }) => LiveActivity(
+     kind: kind,
+     title: alertTitle(title),
+     text: text,
+@@ -153,17 +207,42 @@ LiveActivity? liveActivityOf({
+     since: kind == LiveKind.running || kind == LiveKind.waiting ? started(target) : null,
+     target: target,
+     eventId: eventId,
++    chipMode: chipMode,
++    subText: subText,
++    stepCount: stepCount,
++    todoDone: todoDone,
++    todoTotal: todoTotal,
++    canStop: kind == LiveKind.running && canStop,
+   );
+ 
+   LiveActivity? runningAs(PetStateName state) {
+     if (!running) return null;
+-    final (text, chip) = switch (state) {
++    final (defaultText, chip) = switch (state) {
+       PetStateName.working => (l10n.liveWorking, l10n.liveChipWorking),
+       PetStateName.juggling => (l10n.liveJuggling, l10n.liveChipJuggling),
+       PetStateName.sweeping => (l10n.liveSweeping, l10n.liveChipSweeping),
+       _ => (l10n.liveThinking, l10n.liveChipThinking),
+     };
+-    return make(LiveKind.running, counted(text), chip, l10n.livePublicRunning);
++    final text = (details != null && details.activityLine.isNotEmpty) ? details.activityLine : defaultText;
++    String? subText;
++    if (details != null) {
++      final parts = <String>[
++        if (details.stepCount > 0) '第 ${details.stepCount} 步',
++        if (details.modelName.isNotEmpty) details.modelName,
++        if (details.todoTotal > 0) '任务 ${details.todoDone}/${details.todoTotal}',
++      ];
++      if (parts.isNotEmpty) subText = parts.join(' · ');
++    }
++    return make(
++      LiveKind.running,
++      counted(text),
++      chip,
++      l10n.livePublicRunning,
++      subText: subText,
++      stepCount: details?.stepCount ?? 0,
++      todoDone: details?.todoDone ?? 0,
++      todoTotal: details?.todoTotal ?? 0,
++    );
+   }
+ 
+   switch (pet.state) {
+diff --git a/app/lib/notify/notify_channel.dart b/app/lib/notify/notify_channel.dart
+index 24b6c16..a223aeb 100644
+--- a/app/lib/notify/notify_channel.dart
++++ b/app/lib/notify/notify_channel.dart
+@@ -156,11 +156,26 @@ class NotifyAction {
+     this.sessionId,
+     this.requestToken,
+     this.actionId,
++    this.kind,
+   });
+ 
+   /// Null for anything that isn't a well-formed action of ours.
+   static NotifyAction? fromMap(Object? raw) {
+     if (raw is! Map) return null;
++    if (raw['kind'] == 'live-stop') {
++      final host = raw['host'];
++      final session = raw['sessionId'];
++      if (host is! String || session is! String || session.isEmpty || session.length > 200) return null;
++      return NotifyAction(
++        host: HostRef.decode(host),
++        group: '',
++        key: '',
++        eventId: '',
++        decision: ApprovalDecision.reject,
++        sessionId: session,
++        kind: 'live-stop',
++      );
++    }
+     final group = raw['group'];
+     final key = raw['key'];
+     final eventId = raw['eventId'];
+@@ -210,6 +225,7 @@ class NotifyAction {
+   final String? sessionId;
+   final int? requestToken;
+   final String? actionId;
++  final String? kind;
+ }
+ 
+ /// What the live activity is told: whether it is on, the pet whose pictures
+diff --git a/app/lib/state/live_activity_state.dart b/app/lib/state/live_activity_state.dart
+index 7b3c9fa..1e8d4ef 100644
+--- a/app/lib/state/live_activity_state.dart
++++ b/app/lib/state/live_activity_state.dart
+@@ -7,11 +7,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
+ import '../l10n/l10n.dart';
+ import '../notify/live_activity.dart';
++import '../live_island/live_island_prefs.dart';
+ import '../notify/live_art.dart';
+ import '../pets/pet_signals.dart';
+ import '../pets/pet_state.dart';
+ import 'android_features.dart';
+ import 'appearance_state.dart';
++import 'chat_state.dart';
++import 'hosts_state.dart';
++import 'sessions_state.dart';
+ import 'notify_state.dart';
+ 
+ export '../notify/live_activity.dart';
+@@ -26,14 +30,27 @@ final liveActivityProvider = Provider<LiveActivity?>((ref) {
+   final titles = ref.watch(_liveTitlesProvider);
+   learnLiveTitles(titles, signals.runs, focus: signals.focus);
+   final prefs = ref.watch(notifyPrefsProvider);
++  final pet = ref.watch(petStateProvider);
++  final chipMode = ref.watch(liveIslandChipModeProvider);
++  final activeHost = ref.watch(activeHostProvider);
++  final currentSid = ref.watch(currentSessionProvider);
++  final target = pet.target ?? (signals.runs.isNotEmpty ? PetTarget(signals.runs.first.host, signals.runs.first.root) : null);
++  LiveTurnDetails? details;
++  if (target != null && target.host == activeHost && target.sessionId == currentSid && currentSid != null) {
++    details = ref.watch(chatProvider(currentSid).select(liveTurnDetailsOf));
++  }
++  final canStop = pet.canStop && target != null && pet.target == target;
+   return liveActivityOf(
+-    pet: ref.watch(petStateProvider),
++    pet: pet,
+     runs: signals.runs,
+     pending: signals.pending,
+     focus: signals.focus,
+     titles: titles,
+     showDone: prefs.done,
+     showFailed: prefs.failed,
++    details: details,
++    chipMode: chipMode.wire,
++    canStop: canStop,
+   );
+ });
+ 
+diff --git a/app/lib/state/notify_state.dart b/app/lib/state/notify_state.dart
+index eb4d992..8676c29 100644
+--- a/app/lib/state/notify_state.dart
++++ b/app/lib/state/notify_state.dart
+@@ -323,6 +323,13 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
+     unawaited(() async {
+       if (!(await channel.status()).native || !ref.mounted) return;
+       _actions = channel.actions.listen((action) async {
++        if (action.kind == 'live-stop') {
++          final sid = action.sessionId;
++          if (sid != null && sid.isNotEmpty) {
++            unawaited(ref.read(chatProvider(sid).notifier).cancel());
++          }
++          return;
++        }
+         await channel.completeAction(action, await respondAction(action));
+       });
+     }());
+diff --git a/app/lib/ui/settings/notification_settings.dart b/app/lib/ui/settings/notification_settings.dart
+index 228e519..e39b114 100644
+--- a/app/lib/ui/settings/notification_settings.dart
++++ b/app/lib/ui/settings/notification_settings.dart
+@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
+ import '../../l10n/l10n.dart';
++import '../../live_island/live_island_prefs.dart';
+ import '../../runtime/runtime_state.dart';
+ import '../../state/android_features.dart';
+ import '../../state/live_activity_state.dart';
+@@ -287,6 +288,19 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
+               value: prefs.live && liveSupported,
+               onChanged: on && liveSupported ? (v) => unawaited(notifier.setLive(v)) : null,
+             ),
++            if (!ohos && !wordsForIos && prefs.live && liveSupported)
++              SettingsSegmentTile<LiveChipMode>(
++                title: '灵动岛收起显示',
++                subtitle: '收起胶囊右侧仅显示精简信息，展开查看完整步骤与详情',
++                segments: const [
++                  PillSegment(LiveChipMode.clock, '计时'),
++                  PillSegment(LiveChipMode.step, '步数'),
++                  PillSegment(LiveChipMode.status, '状态'),
++                  PillSegment(LiveChipMode.minimal, '极简'),
++                ],
++                selected: ref.watch(liveIslandChipModeProvider),
++                onChanged: (m) => unawaited(ref.read(liveIslandChipModeProvider.notifier).set(m)),
++              ),
+           ],
+         ),
+         SettingsSection(

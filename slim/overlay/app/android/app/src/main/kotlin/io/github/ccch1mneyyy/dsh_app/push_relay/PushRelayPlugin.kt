@@ -67,6 +67,11 @@ class PushRelayPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
                 eventSink?.success(payload)
             }
         }
+        for (item in PushRelayService.snapshotStatuses()) {
+            mainHandler.post {
+                eventSink?.success(item)
+            }
+        }
     }
 
     override fun onCancel(arguments: Any?) {
@@ -77,7 +82,18 @@ class PushRelayPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "getAll" -> {
-                result.success(store.getAll().map { it.toMap() })
+                val list = store.getAll().map { cfg ->
+                    val base = cfg.toMap().toMutableMap()
+                    val live = PushRelayService.statusFor(cfg.hostId)
+                    if (live != null) {
+                        live["state"]?.let { base["liveState"] = it }
+                        live["detail"]?.let { base["liveDetail"] = it }
+                        live["lastConnectedAt"]?.let { base["liveConnectedAt"] = it }
+                        live["lastEventAt"]?.let { base["liveEventAt"] = it }
+                    }
+                    base
+                }
+                result.success(list)
             }
 
             "saveHost" -> {

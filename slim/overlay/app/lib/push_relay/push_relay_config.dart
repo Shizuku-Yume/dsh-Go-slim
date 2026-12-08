@@ -30,6 +30,10 @@ class PushRelayHostConfig {
     this.lastConnectedAt = 0,
     this.lastEventAt = 0,
     this.lastError = '',
+    this.liveState,
+    this.liveDetail = '',
+    this.liveConnectedAt = 0,
+    this.liveEventAt = 0,
   });
 
   final String hostId;
@@ -41,6 +45,10 @@ class PushRelayHostConfig {
   final int lastConnectedAt;
   final int lastEventAt;
   final String lastError;
+  final PushRelayConnState? liveState;
+  final String liveDetail;
+  final int liveConnectedAt;
+  final int liveEventAt;
 
   factory PushRelayHostConfig.fromMap(Map<Object?, Object?> map) {
     return PushRelayHostConfig(
@@ -53,6 +61,14 @@ class PushRelayHostConfig {
       lastConnectedAt: (map['lastConnectedAt'] as num?)?.toInt() ?? 0,
       lastEventAt: (map['lastEventAt'] as num?)?.toInt() ?? 0,
       lastError: (map['lastError'] as String?) ?? '',
+      liveState: map['liveState'] is String
+          ? PushRelayConnState.parse(map['liveState'] as String?)
+          : null,
+      liveDetail: (map['liveDetail'] as String?) ?? '',
+      liveConnectedAt: (map['liveConnectedAt'] as num?)?.toInt() ?? 0,
+      liveEventAt: (map['lastEventAt'] as num?)?.toInt() ??
+          (map['liveEventAt'] as num?)?.toInt() ??
+          0,
     );
   }
 

@@ -43,6 +43,35 @@ index 3c4226a..fc87c3b 100644
    if (settingsPageForLink(id, sessionId: sessionId) case final page?) return page;
    if (id == companionPageLink) return const CompanionPage(sections: true);
    if (_registeredPages[id] case final page?) return page();
+diff --git a/app/lib/ui/chat/chat_screen.dart b/app/lib/ui/chat/chat_screen.dart
+index 23b0410..911ccf9 100644
+--- a/app/lib/ui/chat/chat_screen.dart
++++ b/app/lib/ui/chat/chat_screen.dart
+@@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
++import '../../slim/slim_flags.dart';
+ 
+ import '../agents/header_agents.dart' show HeaderBack;
+ import '../../feel/feel.dart';
+@@ -2552,7 +2553,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
+       // Beside the activity strip ([_stripRisk]).
+     } else if (sessionId != null && autoApprove) {
+       pill = AutoApprovePill(onDisable: () => ref.read(chatProvider(sessionId).notifier).setAutoApprove(false));
+-    } else if (sessionId != null) {
++    } else if (!kSlimBuild && sessionId != null) {
+       final risky = ref.watch(sessionModesProvider(sessionId).select((m) => m.risky ? m.preset : null));
+       if (risky != null) {
+         // Beside the mode capsule it shrinks to its ⚠ (§4.2).
+@@ -2583,6 +2584,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
+         onDisable: () => ref.read(chatProvider(sessionId).notifier).setAutoApprove(false),
+       );
+     }
++    if (kSlimBuild) return null;
+     final risky = ref.watch(sessionModesProvider(sessionId).select((m) => m.risky ? m.preset : null));
+     if (risky == null) return null;
+     return StripRiskChip.permission(
 diff --git a/app/lib/ui/features/feature_catalog.dart b/app/lib/ui/features/feature_catalog.dart
 index e3c3ae2..098bdea 100644
 --- a/app/lib/ui/features/feature_catalog.dart
@@ -78,6 +107,27 @@ index e3c3ae2..098bdea 100644
    final plan = ref.watch(seatPlanProvider(const SeatRequest(slot: Slots.main, placement: SeatPlacement.page)));
    final items = plan.visible;
    if (items.isEmpty) return sections;
+diff --git a/app/lib/ui/features/permission_page.dart b/app/lib/ui/features/permission_page.dart
+index d8114f0..721cc37 100644
+--- a/app/lib/ui/features/permission_page.dart
++++ b/app/lib/ui/features/permission_page.dart
+@@ -13,6 +13,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ import '../../feel/feel.dart';
+ import '../../l10n/l10n.dart';
+ import '../../runtime/runtime_state.dart';
++import '../../slim/slim_flags.dart';
+ import '../../state/android_features.dart';
+ import '../../state/connection_state.dart';
+ import '../../state/engine_settings_state.dart' show describeSettingsError;
+@@ -258,7 +259,7 @@ class _PermissionPageState extends ConsumerState<PermissionPage> {
+               ),
+             ),
+         ],
+-        if (android) ...[
++        if (android && !kSlimBuild) ...[
+           const SizedBox(height: 24),
+           phone,
+         ] else if (ref.watch(systemActionsProvider.select((s) => s.enabled)))
 diff --git a/app/lib/ui/modes/mode_switch.dart b/app/lib/ui/modes/mode_switch.dart
 index 40dc61f..19b9c44 100644
 --- a/app/lib/ui/modes/mode_switch.dart
@@ -117,6 +167,35 @@ index 40dc61f..19b9c44 100644
      final mode = ref.watch(appModeProvider);
      final launched = ref.watch(modeLaunchedProvider);
      if (launched) return widget.child;
+diff --git a/app/lib/ui/remote/host_switcher.dart b/app/lib/ui/remote/host_switcher.dart
+index 72a38f6..a8fda25 100644
+--- a/app/lib/ui/remote/host_switcher.dart
++++ b/app/lib/ui/remote/host_switcher.dart
+@@ -7,6 +7,7 @@ import '../../l10n/l10n.dart';
+ import '../../runtime/local_footprint.dart';
+ import '../../runtime/runtime_state.dart';
+ import '../../state/connection_state.dart';
++import '../../slim/slim_flags.dart';
+ import '../../state/hosts_state.dart';
+ import '../common/app_sheet.dart';
+ import '../common/sheet_title_bar.dart';
+@@ -122,7 +123,7 @@ class HostSheet extends ConsumerWidget {
+               SheetGroup(
+                 margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
+                 children: [
+-                  if (localAvailable)
++                  if (!kSlimBuild && localAvailable)
+                     _HostRow(
+                       host: HostRef.local,
+                       title: l10n.commonThisPhone,
+@@ -162,6 +163,7 @@ class HostSheet extends ConsumerWidget {
+               SheetGroup(
+                 margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
+                 children: [
++                  if (!kSlimBuild)
+                   SettingsTile(
+                     icon: AppIcons.pet,
+                     tinted: false,
 diff --git a/app/lib/ui/settings/interface_page.dart b/app/lib/ui/settings/interface_page.dart
 index 9abb0ac..4f909f3 100644
 --- a/app/lib/ui/settings/interface_page.dart
@@ -190,7 +269,7 @@ index 78d7f1b..65b92f6 100644
        if (best == null) continue;
        hits.add(SearchHit._(feature: entry.item, section: entry.section, match: best.$1, score: best.$1.score));
 diff --git a/app/lib/ui/settings/settings_screen.dart b/app/lib/ui/settings/settings_screen.dart
-index f48b78e..a4be45d 100644
+index f48b78e..d45c04e 100644
 --- a/app/lib/ui/settings/settings_screen.dart
 +++ b/app/lib/ui/settings/settings_screen.dart
 @@ -13,6 +13,7 @@ import '../../state/balance_state.dart';
@@ -270,6 +349,25 @@ index f48b78e..a4be45d 100644
              SettingsTile(
                icon: AppIcons.diagnostics,
                tint: SettingsHues.help,
+@@ -483,11 +486,13 @@ class _SettingsOverviewState extends ConsumerState<SettingsOverview> {
+             ? l10n.hubSettingsHostSemantics(title, hostLink)
+             : l10n.hubSettingsAccountSemantics(title, subtitle),
+         onTap: () => _push(hostLink != null ? const RemoteScreen() : const AccountPage()),
+-        footer: OverviewFooter(
+-          tone: engine.tone,
+-          text: [l10n.hubSettingsEngine, engine.label, if (dsh != null) 'DSH $dsh'].join(' · '),
+-        ),
+-        onFooterTap: () => _push(const EngineScreen()),
++        footer: kSlimBuild
++            ? null
++            : OverviewFooter(
++                tone: engine.tone,
++                text: [l10n.hubSettingsEngine, engine.label, if (dsh != null) 'DSH $dsh'].join(' · '),
++              ),
++        onFooterTap: kSlimBuild ? null : () => _push(const EngineScreen()),
+       ),
+     );
+   }
 diff --git a/app/lib/ui/shell/root_gate.dart b/app/lib/ui/shell/root_gate.dart
 index a6370cc..42cce09 100644
 --- a/app/lib/ui/shell/root_gate.dart

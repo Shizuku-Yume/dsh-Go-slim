@@ -18,6 +18,7 @@ import android.util.Log
 import io.github.ccch1mneyyy.dsh_app.MainActivity
 import io.github.ccch1mneyyy.dsh_app.R
 import io.github.ccch1mneyyy.dsh_app.notify.ChatNotifier
+import io.github.ccch1mneyyy.dsh_app.remote.RemoteBackgroundService
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -45,21 +46,30 @@ internal class PushRelayService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         try {
             promoteForeground()
+            isRunning = true
+            activeInstance = this
         } catch (e: RuntimeException) {
             Log.w(TAG, "Could not promote push relay service to foreground", e)
+            isRunning = false
+            activeInstance = null
             stopSelf(startId)
             return START_NOT_STICKY
         }
-
         syncWorkers()
         if (workers.isEmpty()) {
             stopServiceCleanly()
             return START_NOT_STICKY
         }
+        if (RemoteBackgroundService.yieldToPushRelay()) {
+            setRemoteKeepAlive(applicationContext, true)
+        }
         return START_STICKY
     }
 
     override fun onDestroy() {
+        isRunning = false
+        activeInstance = null
+        liveStatuses.clear()
         unregisterNetworkCallback()
         workers.values.forEach { it.stop() }
         workers.clear()
@@ -98,8 +108,8 @@ internal class PushRelayService : Service() {
         }
         return builder
             .setSmallIcon(R.drawable.ic_stat_dsh)
-            .setContentTitle("离线推送连接")
-            .setContentText("正在保持远程主机离线推送通道")
+            .setContentTitle(if (remoteKeepAlive) "后台连接与推送通道" else "离线推送连接")
+            .setContentText(if (remoteKeepAlive) "正在后台保持远程连接与离线推送通道" else "正在后台保持离线推送通道")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(pending)
@@ -114,12 +124,14 @@ internal class PushRelayService : Service() {
         for (hostId in toRemove) {
             workers.remove(hostId)?.stop()
             emitStatus(hostId, "off", "", 0L, 0L)
+            liveStatuses.remove(hostId)
         }
 
         // Start or restart changed workers
         for ((hostId, cfg) in enabled) {
             val existing = workers[hostId]
             if (existing != null && existing.configSignature() == cfgSignature(cfg)) {
+                liveStatuses[hostId]?.let { statusListener?.invoke(it) }
                 continue
             }
             existing?.stop()
@@ -133,6 +145,8 @@ internal class PushRelayService : Service() {
         "${cfg.hostName}|${cfg.subscribeUrl}|${cfg.token}"
 
     private fun stopServiceCleanly() {
+        isRunning = false
+        activeInstance = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
@@ -409,6 +423,31 @@ internal class PushRelayService : Service() {
 
         @Volatile
         var statusListener: ((Map<String, Any>) -> Unit)? = null
+        private val liveStatuses = ConcurrentHashMap<String, Map<String, Any>>()
+
+        @Volatile
+        var isRunning: Boolean = false
+
+        @Volatile
+        private var remoteKeepAlive: Boolean = false
+
+        @Volatile
+        private var activeInstance: PushRelayService? = null
+
+        fun snapshotStatuses(): List<Map<String, Any>> = liveStatuses.values.toList()
+
+        fun statusFor(hostId: String): Map<String, Any>? = liveStatuses[hostId]
+
+        fun setRemoteKeepAlive(context: Context, active: Boolean): Boolean {
+            remoteKeepAlive = active
+            val inst = activeInstance
+            if (isRunning && inst != null) {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.notify(NOTIFICATION_ID, inst.buildNotification())
+                return true
+            }
+            return false
+        }
 
         fun setActiveView(hostId: String?, sessionId: String?, foreground: Boolean) {
             activeHostId = hostId
@@ -429,15 +468,15 @@ internal class PushRelayService : Service() {
             lastEventAt: Long,
             lastConnectedAt: Long,
         ) {
-            statusListener?.invoke(
-                mapOf(
-                    "hostId" to hostId,
-                    "state" to state,
-                    "detail" to detail,
-                    "lastEventAt" to lastEventAt,
-                    "lastConnectedAt" to lastConnectedAt,
-                ),
+            val payload = mapOf(
+                "hostId" to hostId,
+                "state" to state,
+                "detail" to detail,
+                "lastEventAt" to lastEventAt,
+                "lastConnectedAt" to lastConnectedAt,
             )
+            liveStatuses[hostId] = payload
+            statusListener?.invoke(payload)
         }
 
         fun ensureChannel(context: Context) {
