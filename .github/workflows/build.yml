@@ -118,7 +118,16 @@ jobs:
           sdk=$(grep -oE 'compileSdkVersion[^0-9]*[0-9]+' "$ext" | grep -oE '[0-9]+$' | head -1)
           sm="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$sm" --licenses >/dev/null || true
-          "$sm" "platforms;android-${sdk}" "build-tools;${sdk}.0.0" "ndk;${ndk}" "cmake;3.22.1"
+          for pkg in "platforms;android-${sdk}" "build-tools;${sdk}.0.0" "cmake;3.22.1" "ndk;${ndk}"; do
+            for attempt in 1 2 3 4; do
+              rm -rf "$ANDROID_HOME/.downloadIntermediates" "$ANDROID_HOME/.temp"
+              if "$sm" "$pkg"; then break; fi
+              echo "sdkmanager failed for $pkg (attempt $attempt/4), retrying..."
+              df -h "$ANDROID_HOME" || true
+              [ "$attempt" -lt 4 ] || exit 1
+              sleep 5
+            done
+          done
 
       - name: Write the signing key
         if: steps.v.outputs.todo == 'true'
