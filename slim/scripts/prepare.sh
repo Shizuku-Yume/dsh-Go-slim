@@ -28,3 +28,23 @@ rm -rf "$rt/licenses"
 cp -r "$tmp/assets/runtime/licenses" "$rt/licenses"
 cp "$tmp/assets/flutter_assets/assets/companion/whale-girl.zip" "$src/app/assets/companion/whale-girl.zip"
 echo "prepare: updateRepo=$repo; runtime manifest + companion pack taken from $(basename "$apk")"
+
+slim_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -d "$slim_dir/overlay" ]]; then
+  cp -a "$slim_dir/overlay/." "$src/"
+  echo "prepare: copied overlay files"
+fi
+
+if [[ -d "$slim_dir/patches" ]]; then
+  for p in "$slim_dir/patches"/*.patch; do
+    [[ -e "$p" ]] || continue
+    echo "prepare: applying $(basename "$p")"
+    if git -C "$src" rev-parse --git-dir >/dev/null 2>&1; then
+      git -C "$src" apply --check "$p"
+      git -C "$src" apply "$p"
+    else
+      patch -d "$src" -p1 --dry-run < "$p"
+      patch -d "$src" -p1 < "$p"
+    fi
+  done
+fi

@@ -12,6 +12,11 @@ on:
         description: Upstream tag to build (empty = latest release)
         required: false
         type: string
+      force_rebuild:
+        description: Force rebuild and replace release assets even if tag exists
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -38,11 +43,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_TAG: ${{ inputs.tag }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
         run: |
           set -euo pipefail
           tag="${INPUT_TAG:-}"
           [ -n "$tag" ] || tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if [ "$FORCE_REBUILD" != "true" ] && gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "$tag is already published here; nothing to do"
             echo "todo=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -162,8 +168,13 @@ jobs:
           set -euo pipefail
           # The update dialog renders the release body: reuse upstream's notes.
           gh release view "$TAG" --repo "$UPSTREAM" --json body --jq .body > notes.md
-          gh release create "$TAG" "out/dsh-go-${VER}-arm64.apk" out/SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --title "DSH Go $VER" --latest --notes-file notes.md
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "out/dsh-go-${VER}-arm64.apk" out/SHA256SUMS \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "out/dsh-go-${VER}-arm64.apk" out/SHA256SUMS \
+              --repo "$GITHUB_REPOSITORY" --title "DSH Go $VER" --latest --notes-file notes.md
+          fi
 
       - name: Remove the signing key
         if: always()

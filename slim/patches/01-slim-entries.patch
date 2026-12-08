@@ -1,0 +1,345 @@
+diff --git a/app/lib/links/page_links.dart b/app/lib/links/page_links.dart
+index 3c4226a..fc87c3b 100644
+--- a/app/lib/links/page_links.dart
++++ b/app/lib/links/page_links.dart
+@@ -12,6 +12,7 @@
+ // OS doesn't have yet says that instead.
+ 
+ import 'dart:async';
++import '../slim/slim_flags.dart';
+ 
+ import 'package:flutter/material.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+@@ -47,12 +48,18 @@ final _registeredPages = <String, Widget Function()>{};
+ void registerPageLink(String id, Widget Function() page) => _registeredPages[id] = page;
+ 
+ /// Every page a link may name.
+-Set<String> get pageLinkIds => {
+-  ...SettingsIndex.linkIds,
+-  ...catalogPageLinks,
+-  companionPageLink,
+-  ..._registeredPages.keys,
+-};
++Set<String> get pageLinkIds {
++  final all = <String>{
++    ...SettingsIndex.linkIds,
++    ...catalogPageLinks,
++    companionPageLink,
++    ..._registeredPages.keys,
++  };
++  if (kSlimBuild) {
++    all.removeAll(slimHiddenPageLinkIds);
++  }
++  return all;
++}
+ 
+ /// The page id [uri] names: exactly `dshgo://open/<id>` (a trailing slash is
+ /// fine) with an id from [pageLinkIds]; null otherwise.
+@@ -68,6 +75,7 @@ String? pageLinkId(Uri uri) {
+ /// The page for [id] ([pageLinkIds]); [sessionId] is the conversation open in
+ /// the chat, as 全部功能 passes it.
+ Widget? pageForId(String id, String? sessionId) {
++  if (kSlimBuild && slimHiddenPageLinkIds.contains(id)) return null;
+   if (settingsPageForLink(id, sessionId: sessionId) case final page?) return page;
+   if (id == companionPageLink) return const CompanionPage(sections: true);
+   if (_registeredPages[id] case final page?) return page();
+diff --git a/app/lib/ui/features/feature_catalog.dart b/app/lib/ui/features/feature_catalog.dart
+index e3c3ae2..098bdea 100644
+--- a/app/lib/ui/features/feature_catalog.dart
++++ b/app/lib/ui/features/feature_catalog.dart
+@@ -8,6 +8,7 @@ import 'dart:async';
+ import 'package:dsh_client/dsh_client.dart' show PluginBundle;
+ import 'package:flutter/material.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
++import '../../slim/slim_flags.dart';
+ 
+ import '../../l10n/l10n.dart';
+ import '../../plugins/native/native_icons.dart';
+@@ -451,7 +452,21 @@ String get pluginFeatureSection => appL10n.catalogPlugins;
+ /// 全部功能's sections, with an entry per plugin panel the host has (`main`)
+ /// at the end of 插件. Exactly [featureSections] without one (on Android).
+ final featureSectionsProvider = Provider.autoDispose<List<FeatureSection>>((ref) {
+-  final sections = ref.watch(androidSystemFeaturesProvider) ? featureSections : _sectionsWithoutAndroid;
++  final baseSections = ref.watch(androidSystemFeaturesProvider) ? featureSections : _sectionsWithoutAndroid;
++  final sections = !kSlimBuild
++      ? baseSections
++      : [
++          for (final s in baseSections)
++            FeatureSection(
++              s.title,
++              [
++                for (final item in s.items)
++                  if (!slimHiddenFeatureIds.contains(item.id)) item,
++              ],
++              note: s.note,
++              id: s.id,
++            ),
++        ].where((s) => s.items.isNotEmpty).toList();
+   final plan = ref.watch(seatPlanProvider(const SeatRequest(slot: Slots.main, placement: SeatPlacement.page)));
+   final items = plan.visible;
+   if (items.isEmpty) return sections;
+diff --git a/app/lib/ui/modes/mode_switch.dart b/app/lib/ui/modes/mode_switch.dart
+index 40dc61f..19b9c44 100644
+--- a/app/lib/ui/modes/mode_switch.dart
++++ b/app/lib/ui/modes/mode_switch.dart
+@@ -9,6 +9,7 @@ import 'dart:async';
+ 
+ import 'package:flutter/material.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
++import '../../slim/slim_flags.dart';
+ 
+ import '../../feel/feel.dart';
+ import '../../l10n/l10n.dart';
+@@ -170,7 +171,9 @@ class ModeKey extends StatelessWidget {
+   final GlassTier tier;
+ 
+   @override
+-  Widget build(BuildContext context) => GlassIconButton(
++  Widget build(BuildContext context) {
++    if (kSlimBuild) return const SizedBox.shrink();
++    return GlassIconButton(
+     key: const ValueKey('mode-key'),
+     icon: AppIcons.modes,
+     tooltip: context.l10n.modeKeyTooltip,
+@@ -178,6 +181,7 @@ class ModeKey extends StatelessWidget {
+     tier: tier,
+     onPressed: () => unawaited(showModeSheet(context, current: current)),
+   );
++  }
+ }
+ 
+ /// Opens the startup mode once per launch, before the home shows: until then
+@@ -204,6 +208,7 @@ class _Launched extends Notifier<bool> {
+ class _ModeLaunchState extends ConsumerState<ModeLaunch> {
+   @override
+   Widget build(BuildContext context) {
++    if (kSlimBuild) return widget.child;
+     final mode = ref.watch(appModeProvider);
+     final launched = ref.watch(modeLaunchedProvider);
+     if (launched) return widget.child;
+diff --git a/app/lib/ui/settings/interface_page.dart b/app/lib/ui/settings/interface_page.dart
+index 9abb0ac..4f909f3 100644
+--- a/app/lib/ui/settings/interface_page.dart
++++ b/app/lib/ui/settings/interface_page.dart
+@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
+ import '../../feel/feel.dart';
++import '../../slim/slim_flags.dart';
+ import '../../l10n/l10n.dart';
+ import '../../state/android_features.dart';
+ import '../../state/app_mode_state.dart';
+@@ -59,18 +60,19 @@ class InterfacePage extends ConsumerWidget {
+     return AppPage.list(
+       title: l10n.hubSettingsInterface,
+       children: [
+-        SettingsSection(
+-          title: l10n.modeSheetTitle,
+-          children: [
+-            SettingsSegmentTile<AppMode>(
+-              key: const ValueKey('interface-startup-mode'),
+-              title: l10n.modeStartup,
+-              segments: [for (final m in AppMode.values) PillSegment(m, appModeShortLabel(l10n, m))],
+-              selected: startup,
+-              onChanged: (m) => unawaited(ref.read(appModeProvider.notifier).setStartup(m)),
+-            ),
+-          ],
+-        ),
++        if (!kSlimBuild)
++          SettingsSection(
++            title: l10n.modeSheetTitle,
++            children: [
++              SettingsSegmentTile<AppMode>(
++                key: const ValueKey('interface-startup-mode'),
++                title: l10n.modeStartup,
++                segments: [for (final m in AppMode.values) PillSegment(m, appModeShortLabel(l10n, m))],
++                selected: startup,
++                onChanged: (m) => unawaited(ref.read(appModeProvider.notifier).setStartup(m)),
++              ),
++            ],
++          ),
+         SettingsSection(
+           title: l10n.hubInterfaceHome,
+           spot: Spots.uiMode,
+diff --git a/app/lib/ui/settings/search/settings_search.dart b/app/lib/ui/settings/search/settings_search.dart
+index 78d7f1b..65b92f6 100644
+--- a/app/lib/ui/settings/search/settings_search.dart
++++ b/app/lib/ui/settings/search/settings_search.dart
+@@ -4,6 +4,7 @@
+ // there. docs/design/settings-ia.md §4.5.
+ 
+ import '../../../l10n/l10n.dart';
++import '../../../slim/slim_flags.dart';
+ import '../../features/feature_catalog.dart' show FeatureItem, FeatureSection;
+ import '../index/spots.dart';
+ 
+@@ -183,6 +184,7 @@ class SettingsSearchIndex {
+     if (q.isEmpty) return const [];
+     final hits = <SearchHit>[];
+     for (final entry in _spots) {
++      if (kSlimBuild && slimHiddenSettingsPageNames.contains(entry.spot.page.name)) continue;
+       final best = _best(q, entry.langs);
+       if (best == null) continue;
+       hits.add(
+@@ -195,6 +197,7 @@ class SettingsSearchIndex {
+       );
+     }
+     for (final entry in _features) {
++      if (kSlimBuild && slimHiddenFeatureIds.contains(entry.item.id)) continue;
+       final best = _best(q, entry.langs);
+       if (best == null) continue;
+       hits.add(SearchHit._(feature: entry.item, section: entry.section, match: best.$1, score: best.$1.score));
+diff --git a/app/lib/ui/settings/settings_screen.dart b/app/lib/ui/settings/settings_screen.dart
+index f48b78e..a4be45d 100644
+--- a/app/lib/ui/settings/settings_screen.dart
++++ b/app/lib/ui/settings/settings_screen.dart
+@@ -13,6 +13,7 @@ import '../../state/balance_state.dart';
+ import '../../state/connection_state.dart';
+ import '../../state/engine_settings_state.dart';
+ import '../../state/features_state.dart';
++import '../../slim/slim_flags.dart';
+ import '../../state/hosts_state.dart';
+ import '../../state/phone_state.dart';
+ import '../../state/plugins_state.dart';
+@@ -172,7 +173,7 @@ class SettingsScreen extends ConsumerWidget {
+         SettingsSection(
+           title: l10n.hubGroupCapabilities,
+           children: [
+-            if (android || ios)
++            if (!kSlimBuild && (android || ios))
+               SettingsTile(
+                 icon: AppIcons.phoneControl,
+                 tint: SettingsHues.abilities,
+@@ -180,7 +181,7 @@ class SettingsScreen extends ConsumerWidget {
+                 value: text(phoneValue, color: phoneValue == l10n.hubValueOneStep ? colors.warning : null),
+                 onTap: () => _push(context, const PhoneControlScreen()),
+               )
+-            else
++            else if (!kSlimBuild)
+               SettingsTile(
+                 icon: AppIcons.phoneControl,
+                 tint: SettingsHues.abilities,
+@@ -239,7 +240,7 @@ class SettingsScreen extends ConsumerWidget {
+               value: settings.foldCompletedTurns,
+               onChanged: (v) => unawaited(notifier.setFoldCompletedTurns(v)),
+             ),
+-            const PetEntryTile(tint: SettingsHues.appearance),
++            if (!kSlimBuild) const PetEntryTile(tint: SettingsHues.appearance),
+           ],
+         ),
+         SettingsSection(
+@@ -283,13 +284,14 @@ class SettingsScreen extends ConsumerWidget {
+         SettingsSection(
+           title: l10n.hubGroupHosts,
+           children: [
+-            SettingsTile(
+-              icon: AppIcons.engine,
+-              tint: SettingsHues.hosts,
+-              spot: SettingsIndex.entry(SettingsPageId.engine),
+-              value: StatusChip(tone: engine.tone, label: engine.label),
+-              onTap: () => _push(context, const EngineScreen()),
+-            ),
++            if (!kSlimBuild)
++              SettingsTile(
++                icon: AppIcons.engine,
++                tint: SettingsHues.hosts,
++                spot: SettingsIndex.entry(SettingsPageId.engine),
++                value: StatusChip(tone: engine.tone, label: engine.label),
++                onTap: () => _push(context, const EngineScreen()),
++              ),
+             SettingsTile(
+               icon: AppIcons.remoteHosts,
+               tint: SettingsHues.hosts,
+@@ -318,12 +320,13 @@ class SettingsScreen extends ConsumerWidget {
+                 value: Text(l10n.askAiTooltip),
+                 onTap: () => unawaited(askAi(context, AskAiTopic.overview)),
+               ),
+-            SettingsTile(
+-              icon: AppIcons.community,
+-              tint: SettingsHues.help,
+-              spot: Spots.community,
+-              onTap: () => _push(context, communityPage()),
+-            ),
++            if (!kSlimBuild)
++              SettingsTile(
++                icon: AppIcons.community,
++                tint: SettingsHues.help,
++                spot: Spots.community,
++                onTap: () => _push(context, communityPage()),
++              ),
+             SettingsTile(
+               icon: AppIcons.diagnostics,
+               tint: SettingsHues.help,
+diff --git a/app/lib/ui/shell/root_gate.dart b/app/lib/ui/shell/root_gate.dart
+index a6370cc..42cce09 100644
+--- a/app/lib/ui/shell/root_gate.dart
++++ b/app/lib/ui/shell/root_gate.dart
+@@ -13,6 +13,7 @@ import '../../diagnostics/diagnostics_publish.dart';
+ import '../../diagnostics/automatic_diagnostics.dart';
+ import '../../runtime/runtime_bridge.dart';
+ import '../../runtime/runtime_state.dart';
++import '../../slim/slim_flags.dart';
+ import '../../share_code/guest_fs.dart';
+ import '../../state/android_features.dart';
+ import '../../state/app_mode_state.dart';
+@@ -388,7 +389,7 @@ class _RootGateState extends ConsumerState<RootGate> {
+           chooseRuntime: _chooseRuntime,
+           beside: _beside,
+           onLocal: _chooseRuntime ? _chooseLocal : null,
+-          onTavern: _chooseRuntime ? _chooseTavern : null,
++          onTavern: !kSlimBuild && _chooseRuntime ? _chooseTavern : null,
+           onAppearanceDone: _afterAppearance,
+           onAccessDone: _afterAccess,
+           onFinished: _afterFinishing,
+diff --git a/app/lib/ui/shell/sessions_drawer.dart b/app/lib/ui/shell/sessions_drawer.dart
+index 089d531..81f6564 100644
+--- a/app/lib/ui/shell/sessions_drawer.dart
++++ b/app/lib/ui/shell/sessions_drawer.dart
+@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
+ import '../../feel/feel.dart';
+ import '../../l10n/l10n.dart';
++import '../../slim/slim_flags.dart';
+ import '../../runtime/runtime_bridge.dart';
+ import '../../runtime/runtime_state.dart';
+ import '../../runtime/local_footprint.dart';
+@@ -199,13 +200,14 @@ class SessionsDrawer extends ConsumerWidget {
+         trailing: switcher ? null : _ViewOptionsKey(onClose: onClose, besideSearch: true),
+       ),
+       // 伙伴小屋 has a fixed place here, whatever list or host is showing.
+-      CompanionDrawerRow(
+-        onTap: () {
+-          Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const CompanionPage(sections: true)));
+-          // Close once the page covers us, so "back" lands on the chat.
+-          Future<void>.delayed(AppMotion.slow, onClose);
+-        },
+-      ),
++      if (!kSlimBuild)
++        CompanionDrawerRow(
++          onTap: () {
++            Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const CompanionPage(sections: true)));
++            // Close once the page covers us, so "back" lands on the chat.
++            Future<void>.delayed(AppMotion.slow, onClose);
++          },
++        ),
+       // The workspace switcher (once the host's workspace list has
+       // arrived) and the list's options, then the status filters. With no
+       // switcher the options sit beside the search bar instead of alone on an
+@@ -486,7 +488,7 @@ class _SessionList extends ConsumerWidget {
+     // DS Bot's conversations (its Bots' chats, groups, members' sessions)
+     // fold into one row that opens the Bot pages.
+     final botReady = ref.watch(dsBotProvider.select((s) => s.ready));
+-    final showBots = scope.bots.isNotEmpty || (workspace == null && botReady);
++    final showBots = !kSlimBuild && (scope.bots.isNotEmpty || (workspace == null && botReady));
+     if (scope.sessions.isEmpty && !showBots && ref.watch(drawerViewProvider).folders.isEmpty) {
+       if (scope.readOnly) return _Centered(child: Text(readListStatusText(scope.status)));
+       return workspace == null ? const _EmptyState() : const _WorkspaceEmptyState();
+@@ -876,7 +878,7 @@ class _EmptyState extends ConsumerWidget {
+         actionLabel: l10n.shellStartEngine,
+         onAction: () => unawaited(EngineControl.ensureStarted(ProviderScope.containerOf(context))),
+       ),
+-      RuntimePhase.notInstalled when status.runtimeMissing => switch (localMissingCopy(
++      RuntimePhase.notInstalled when !kSlimBuild && status.runtimeMissing => switch (localMissingCopy(
+         l10n,
+         available: ref.watch(localRuntimeProvider.select((s) => s.available)),
+       )) {

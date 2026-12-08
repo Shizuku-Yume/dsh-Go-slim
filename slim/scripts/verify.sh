@@ -12,6 +12,14 @@ max_mb=${3:-130}
 "$BUILD_TOOLS/apksigner" verify "$apk" >/dev/null
 "$BUILD_TOOLS/aapt2" dump badging "$apk" | sed -n '/^package:/p'
 
+manifest_xml=$("$BUILD_TOOLS/aapt2" dump xmltree "$apk" --file AndroidManifest.xml)
+for component in PushRelayService PushRelayBootReceiver; do
+  if ! grep -q "$component" <<< "$manifest_xml"; then
+    echo "verify: $component not found in AndroidManifest.xml" >&2
+    exit 1
+  fi
+done
+
 # No `grep -q` in a pipeline: under pipefail it ends the writer early (SIGPIPE) and the
 # pipeline then reports failure even on a match.
 runtime_archives=$(unzip -Z1 "$apk" | grep -cE '^assets/runtime/[^/]+\.tar\.(xz|gz)$' || true)

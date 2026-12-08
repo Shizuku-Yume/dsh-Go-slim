@@ -22,5 +22,6 @@ flutter build apk --release --flavor arm64 --target-platform android-arm64 \
   "--dart-define=DSH_APP_VERSION=$ver+$code" \
   --dart-define=DSH_UPDATE_MIRROR= \
   --dart-define=DSH_UPDATE_FEED= \
-  --dart-define=DSH_UPDATE_MIRRORS=
+  --dart-define=DSH_UPDATE_MIRRORS= \
+  --dart-define=DSH_SLIM=true
 ls -l build/app/outputs/flutter-apk/app-arm64-release.apk
