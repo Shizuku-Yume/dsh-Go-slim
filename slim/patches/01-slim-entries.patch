@@ -130,7 +130,7 @@ index 55f0f13..816644f 100644
        mainAxisSize: MainAxisSize.min,
        children: [
 diff --git a/app/lib/ui/chat/chat_screen.dart b/app/lib/ui/chat/chat_screen.dart
-index 23b0410..911ccf9 100644
+index 23b0410..3a8c0ba 100644
 --- a/app/lib/ui/chat/chat_screen.dart
 +++ b/app/lib/ui/chat/chat_screen.dart
 @@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart' show defaultTargetPlatform;
@@ -141,6 +141,15 @@ index 23b0410..911ccf9 100644
  
  import '../agents/header_agents.dart' show HeaderBack;
  import '../../feel/feel.dart';
+@@ -2160,7 +2161,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
+                                 Feel.tick();
+                                 ref.read(currentSessionProvider.notifier).select(null);
+                               },
+-                        onCall: isChild ? null : _callFromHeader,
++                        onCall: (kSlimBuild || isChild) ? null : _callFromHeader,
+                         // The title pill opens the whole session's details (on a
+                         // wide window it folds and unfolds the panel beside us).
+                         onTitleTap: sessionId == null
 @@ -2552,7 +2553,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
        // Beside the activity strip ([_stripRisk]).
      } else if (sessionId != null && autoApprove) {
