@@ -1,0 +1,44 @@
+diff --git a/app/lib/launch/launch_motion.dart b/app/lib/launch/launch_motion.dart
+index 55f4ede..39a8756 100644
+--- a/app/lib/launch/launch_motion.dart
++++ b/app/lib/launch/launch_motion.dart
+@@ -7,7 +7,7 @@
+ 
+ abstract final class LaunchMotion {
+   /// The whole layer fading away once the app is usable.
+-  static const leave = Duration(milliseconds: 300);
++  static const leave = Duration(milliseconds: 200);
+ 
+   /// A custom launch screen fading in over the system's picture.
+   static const customIn = Duration(milliseconds: 360);
+diff --git a/app/lib/ui/launch/launch_overlay.dart b/app/lib/ui/launch/launch_overlay.dart
+index 6ff3e9e..cc0aed0 100644
+--- a/app/lib/ui/launch/launch_overlay.dart
++++ b/app/lib/ui/launch/launch_overlay.dart
+@@ -152,6 +152,8 @@ class LaunchOverlay extends StatefulWidget {
+ }
+ 
+ class _LaunchOverlayState extends State<LaunchOverlay> with TickerProviderStateMixin {
++  static const _trimEnd = Duration(milliseconds: 2470);
++  static double get _trimTarget => _trimEnd.inMilliseconds / WhaleMotion.total.inMilliseconds;
+   late final AnimationController _play = AnimationController(vsync: this, duration: WhaleMotion.total);
+   late final AnimationController _custom = AnimationController(vsync: this, duration: LaunchMotion.customIn);
+   late final AnimationController _leave = AnimationController(vsync: this, duration: LaunchMotion.leave);
+@@ -214,7 +216,7 @@ class _LaunchOverlayState extends State<LaunchOverlay> with TickerProviderStateM
+         if (_c.showsCustom) {
+           _startCustom();
+         } else if (!_reduced && !_play.isAnimating && _play.value == 0) {
+-          unawaited(_play.forward().then((_) => _c.motionDone()));
++          unawaited(_play.animateTo(_trimTarget, duration: _trimEnd).then((_) => _c.motionDone()));
+           // Felt and heard on the whale's timeline (whale_motion.dart), once: a layer remounted
+           // mid-motion plays the picture again, not the haptic and sound.
+           if (!_c.launchFelt) {
+@@ -238,7 +240,7 @@ class _LaunchOverlayState extends State<LaunchOverlay> with TickerProviderStateM
+   /// Gone before the motion was over (a tap, a preview closed): the launch sound and haptic go
+   /// with the picture they belong to. After the motion the sound's tail may ring out.
+   void _hush() {
+-    if (_hushed || !_c.launchFelt || _play.value >= 1) return;
++    if (_hushed || !_c.launchFelt || _play.value >= _trimTarget) return;
+     _hushed = true;
+     Feel.hush(Cue.launch);
+   }
