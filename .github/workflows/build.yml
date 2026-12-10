@@ -27,7 +27,7 @@ concurrency:
 
 env:
   UPSTREAM: ccch1mneyyy/dsh-go
-  GRADLE_OPTS: -Xmx3g -XX:MaxMetaspaceSize=768m -Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2
+  GRADLE_OPTS: -Xmx3g -XX:MaxMetaspaceSize=768m -XX:ReservedCodeCacheSize=256m -Dorg.gradle.daemon=false -Dorg.gradle.vfs.watch=false -Dorg.gradle.caching=false -Dorg.gradle.workers.max=2
 
 jobs:
   build:
@@ -85,7 +85,9 @@ jobs:
         if: steps.v.outputs.todo == 'true'
         env:
           VER: ${{ steps.v.outputs.ver }}
-        run: bash slim/scripts/prepare.sh src "upstream/dsh-go-${VER}-arm64.apk" "$GITHUB_REPOSITORY"
+        run: |
+          bash slim/scripts/prepare.sh src "upstream/dsh-go-${VER}-arm64.apk" "$GITHUB_REPOSITORY"
+          rm -rf upstream
 
       - uses: actions/setup-java@v4
         if: steps.v.outputs.todo == 'true'

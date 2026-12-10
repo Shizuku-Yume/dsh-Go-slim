@@ -17,11 +17,16 @@ pubver=$(sed -n 's/^version:[[:space:]]*\([^+[:space:]]*\).*/\1/p' "$src/app/pub
 code=$(python3 "$src/tooling/build_number.py")
 
 cd "$src/app"
-flutter build apk --release --flavor arm64 --target-platform android-arm64 \
+df -h . || true
+if ! flutter build apk --release --flavor arm64 --target-platform android-arm64 \
   --build-name "$ver" --build-number "$code" \
   "--dart-define=DSH_APP_VERSION=$ver+$code" \
   --dart-define=DSH_UPDATE_MIRROR= \
   --dart-define=DSH_UPDATE_FEED= \
   --dart-define=DSH_UPDATE_MIRRORS= \
-  --dart-define=DSH_SLIM=true
+  --dart-define=DSH_SLIM=true; then
+  df -h . || true
+  (cd android && ./gradlew assembleArm64Release --stacktrace) || true
+  exit 1
+fi
 ls -l build/app/outputs/flutter-apk/app-arm64-release.apk
