@@ -1,5 +1,5 @@
 diff --git a/app/lib/links/page_links.dart b/app/lib/links/page_links.dart
-index 3c4226a..fc87c3b 100644
+index d1cfdca..4999cac 100644
 --- a/app/lib/links/page_links.dart
 +++ b/app/lib/links/page_links.dart
 @@ -12,6 +12,7 @@
@@ -130,18 +130,18 @@ index 55f0f13..816644f 100644
        mainAxisSize: MainAxisSize.min,
        children: [
 diff --git a/app/lib/ui/chat/chat_screen.dart b/app/lib/ui/chat/chat_screen.dart
-index 23b0410..3a8c0ba 100644
+index 7e85b2f..6c4a885 100644
 --- a/app/lib/ui/chat/chat_screen.dart
 +++ b/app/lib/ui/chat/chat_screen.dart
-@@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart' show defaultTargetPlatform;
- import 'package:flutter/material.dart';
+@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
+ import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
  import 'package:flutter/services.dart';
  import 'package:flutter_riverpod/flutter_riverpod.dart';
 +import '../../slim/slim_flags.dart';
  
  import '../agents/header_agents.dart' show HeaderBack;
- import '../../feel/feel.dart';
-@@ -2160,7 +2161,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
+ import '../engine/file_sharing_actions.dart';
+@@ -2311,7 +2312,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                  Feel.tick();
                                  ref.read(currentSessionProvider.notifier).select(null);
                                },
@@ -150,7 +150,7 @@ index 23b0410..3a8c0ba 100644
                          // The title pill opens the whole session's details (on a
                          // wide window it folds and unfolds the panel beside us).
                          onTitleTap: sessionId == null
-@@ -2552,7 +2553,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
+@@ -2745,7 +2746,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
        // Beside the activity strip ([_stripRisk]).
      } else if (sessionId != null && autoApprove) {
        pill = AutoApprovePill(onDisable: () => ref.read(chatProvider(sessionId).notifier).setAutoApprove(false));
@@ -159,7 +159,7 @@ index 23b0410..3a8c0ba 100644
        final risky = ref.watch(sessionModesProvider(sessionId).select((m) => m.risky ? m.preset : null));
        if (risky != null) {
          // Beside the mode capsule it shrinks to its ⚠ (§4.2).
-@@ -2583,6 +2584,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
+@@ -2776,6 +2777,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
          onDisable: () => ref.read(chatProvider(sessionId).notifier).setAutoApprove(false),
        );
      }
@@ -224,7 +224,7 @@ index d8114f0..721cc37 100644
            phone,
          ] else if (ref.watch(systemActionsProvider.select((s) => s.enabled)))
 diff --git a/app/lib/ui/modes/mode_switch.dart b/app/lib/ui/modes/mode_switch.dart
-index 40dc61f..19b9c44 100644
+index e67fb86..817e586 100644
 --- a/app/lib/ui/modes/mode_switch.dart
 +++ b/app/lib/ui/modes/mode_switch.dart
 @@ -9,6 +9,7 @@ import 'dart:async';
@@ -235,7 +235,7 @@ index 40dc61f..19b9c44 100644
  
  import '../../feel/feel.dart';
  import '../../l10n/l10n.dart';
-@@ -170,7 +171,9 @@ class ModeKey extends StatelessWidget {
+@@ -199,7 +200,9 @@ class ModeKey extends StatelessWidget {
    final GlassTier tier;
  
    @override
@@ -246,7 +246,7 @@ index 40dc61f..19b9c44 100644
      key: const ValueKey('mode-key'),
      icon: AppIcons.modes,
      tooltip: context.l10n.modeKeyTooltip,
-@@ -178,6 +181,7 @@ class ModeKey extends StatelessWidget {
+@@ -207,6 +210,7 @@ class ModeKey extends StatelessWidget {
      tier: tier,
      onPressed: () => unawaited(showModeSheet(context, current: current)),
    );
@@ -254,7 +254,7 @@ index 40dc61f..19b9c44 100644
  }
  
  /// Opens the startup mode once per launch, before the home shows: until then
-@@ -204,6 +208,7 @@ class _Launched extends Notifier<bool> {
+@@ -233,6 +237,7 @@ class _Launched extends Notifier<bool> {
  class _ModeLaunchState extends ConsumerState<ModeLaunch> {
    @override
    Widget build(BuildContext context) {
@@ -377,18 +377,27 @@ index 72a38f6..a8fda25 100644
                      icon: AppIcons.pet,
                      tinted: false,
 diff --git a/app/lib/ui/settings/about_page.dart b/app/lib/ui/settings/about_page.dart
-index 4094303..bda853c 100644
+index 46529e6..450a255 100644
 --- a/app/lib/ui/settings/about_page.dart
 +++ b/app/lib/ui/settings/about_page.dart
-@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
- import 'package:flutter_riverpod/flutter_riverpod.dart';
+@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
  
+ import '../../feel/feel.dart';
  import '../../l10n/l10n.dart';
 +import '../../slim/slim_flags.dart';
  import '../../state/app_info.dart';
+ import '../../state/easter_egg_state.dart';
  import '../../state/star_prompt.dart' show starLinkOpenerProvider;
- import '../../state/update_state.dart';
-@@ -45,13 +46,14 @@ class AboutPage extends ConsumerWidget {
+@@ -42,7 +43,7 @@ class AboutPage extends ConsumerWidget {
+     return AppPage.list(
+       title: l10n.hubAbout,
+       children: [
+-        const StargazerPlaqueCard(),
++        if (!kSlimBuild) const StargazerPlaqueCard(),
+         SettingsSection(
+           children: [
+             SettingsTile(
+@@ -50,13 +51,14 @@ class AboutPage extends ConsumerWidget {
                value: Text(version, style: AppType.tabular(theme.textTheme.bodyMedium!)),
              ),
              const AppUpdateTiles(),
@@ -409,14 +418,23 @@ index 4094303..bda853c 100644
              SettingsTile(
                spot: Spots.licenses,
                onTap: () => showLicensePage(
-@@ -64,29 +66,52 @@ class AboutPage extends ConsumerWidget {
+@@ -69,38 +71,61 @@ class AboutPage extends ConsumerWidget {
              ),
            ],
          ),
 -        SettingsSection(
 -          title: l10n.hubAboutAuthor,
 -          children: [
--            const SettingsTile(title: AppInfo.author),
+-            const _AuthorKnockTile(),
+-            _authorLink(
+-              context,
+-              ref,
+-              'about-author-website',
+-              l10n.hubAboutWebsite,
+-              AppInfo.authorWebsiteHost,
+-              AppInfo.authorWebsiteUrl,
+-              onVisited: () => ref.read(easterEggProvider.notifier).markHorizonVisited(),
+-            ),
 -            _authorLink(
 -              context,
 -              ref,
@@ -462,7 +480,16 @@ index 4094303..bda853c 100644
 +          SettingsSection(
 +            title: l10n.hubAboutAuthor,
 +            children: [
-+              const SettingsTile(title: AppInfo.author),
++              const _AuthorKnockTile(),
++              _authorLink(
++                context,
++                ref,
++                'about-author-website',
++                l10n.hubAboutWebsite,
++                AppInfo.authorWebsiteHost,
++                AppInfo.authorWebsiteUrl,
++                onVisited: () => ref.read(easterEggProvider.notifier).markHorizonVisited(),
++              ),
 +              _authorLink(
 +                context,
 +                ref,
@@ -583,18 +610,18 @@ index 78d7f1b..f59734d 100644
        if (best == null) continue;
        hits.add(SearchHit._(feature: entry.item, section: entry.section, match: best.$1, score: best.$1.score));
 diff --git a/app/lib/ui/settings/settings_screen.dart b/app/lib/ui/settings/settings_screen.dart
-index f48b78e..d45c04e 100644
+index fabecec..d0d1b2d 100644
 --- a/app/lib/ui/settings/settings_screen.dart
 +++ b/app/lib/ui/settings/settings_screen.dart
-@@ -13,6 +13,7 @@ import '../../state/balance_state.dart';
- import '../../state/connection_state.dart';
+@@ -14,6 +14,7 @@ import '../../state/connection_state.dart';
+ import '../../state/easter_egg_state.dart';
  import '../../state/engine_settings_state.dart';
  import '../../state/features_state.dart';
 +import '../../slim/slim_flags.dart';
  import '../../state/hosts_state.dart';
  import '../../state/phone_state.dart';
  import '../../state/plugins_state.dart';
-@@ -172,7 +173,7 @@ class SettingsScreen extends ConsumerWidget {
+@@ -175,7 +176,7 @@ class SettingsScreen extends ConsumerWidget {
          SettingsSection(
            title: l10n.hubGroupCapabilities,
            children: [
@@ -603,7 +630,7 @@ index f48b78e..d45c04e 100644
                SettingsTile(
                  icon: AppIcons.phoneControl,
                  tint: SettingsHues.abilities,
-@@ -180,7 +181,7 @@ class SettingsScreen extends ConsumerWidget {
+@@ -183,7 +184,7 @@ class SettingsScreen extends ConsumerWidget {
                  value: text(phoneValue, color: phoneValue == l10n.hubValueOneStep ? colors.warning : null),
                  onTap: () => _push(context, const PhoneControlScreen()),
                )
@@ -612,7 +639,7 @@ index f48b78e..d45c04e 100644
                SettingsTile(
                  icon: AppIcons.phoneControl,
                  tint: SettingsHues.abilities,
-@@ -239,7 +240,7 @@ class SettingsScreen extends ConsumerWidget {
+@@ -242,7 +243,7 @@ class SettingsScreen extends ConsumerWidget {
                value: settings.foldCompletedTurns,
                onChanged: (v) => unawaited(notifier.setFoldCompletedTurns(v)),
              ),
@@ -621,7 +648,7 @@ index f48b78e..d45c04e 100644
            ],
          ),
          SettingsSection(
-@@ -283,13 +284,14 @@ class SettingsScreen extends ConsumerWidget {
+@@ -286,13 +287,14 @@ class SettingsScreen extends ConsumerWidget {
          SettingsSection(
            title: l10n.hubGroupHosts,
            children: [
@@ -643,7 +670,7 @@ index f48b78e..d45c04e 100644
              SettingsTile(
                icon: AppIcons.remoteHosts,
                tint: SettingsHues.hosts,
-@@ -318,12 +320,13 @@ class SettingsScreen extends ConsumerWidget {
+@@ -321,12 +323,13 @@ class SettingsScreen extends ConsumerWidget {
                  value: Text(l10n.askAiTooltip),
                  onTap: () => unawaited(askAi(context, AskAiTopic.overview)),
                ),
@@ -663,7 +690,7 @@ index f48b78e..d45c04e 100644
              SettingsTile(
                icon: AppIcons.diagnostics,
                tint: SettingsHues.help,
-@@ -483,11 +486,13 @@ class _SettingsOverviewState extends ConsumerState<SettingsOverview> {
+@@ -488,11 +491,13 @@ class _SettingsOverviewState extends ConsumerState<SettingsOverview> {
              ? l10n.hubSettingsHostSemantics(title, hostLink)
              : l10n.hubSettingsAccountSemantics(title, subtitle),
          onTap: () => _push(hostLink != null ? const RemoteScreen() : const AccountPage()),
@@ -683,7 +710,7 @@ index f48b78e..d45c04e 100644
      );
    }
 diff --git a/app/lib/ui/shell/root_gate.dart b/app/lib/ui/shell/root_gate.dart
-index a6370cc..42cce09 100644
+index 00b4482..9978954 100644
 --- a/app/lib/ui/shell/root_gate.dart
 +++ b/app/lib/ui/shell/root_gate.dart
 @@ -13,6 +13,7 @@ import '../../diagnostics/diagnostics_publish.dart';
@@ -694,7 +721,7 @@ index a6370cc..42cce09 100644
  import '../../share_code/guest_fs.dart';
  import '../../state/android_features.dart';
  import '../../state/app_mode_state.dart';
-@@ -388,7 +389,7 @@ class _RootGateState extends ConsumerState<RootGate> {
+@@ -400,7 +401,7 @@ class _RootGateState extends ConsumerState<RootGate> {
            chooseRuntime: _chooseRuntime,
            beside: _beside,
            onLocal: _chooseRuntime ? _chooseLocal : null,
@@ -704,7 +731,7 @@ index a6370cc..42cce09 100644
            onAccessDone: _afterAccess,
            onFinished: _afterFinishing,
 diff --git a/app/lib/ui/shell/sessions_drawer.dart b/app/lib/ui/shell/sessions_drawer.dart
-index 089d531..81f6564 100644
+index ff8b863..4fcc110 100644
 --- a/app/lib/ui/shell/sessions_drawer.dart
 +++ b/app/lib/ui/shell/sessions_drawer.dart
 @@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -715,7 +742,7 @@ index 089d531..81f6564 100644
  import '../../runtime/runtime_bridge.dart';
  import '../../runtime/runtime_state.dart';
  import '../../runtime/local_footprint.dart';
-@@ -199,13 +200,14 @@ class SessionsDrawer extends ConsumerWidget {
+@@ -202,13 +203,14 @@ class SessionsDrawer extends ConsumerWidget {
          trailing: switcher ? null : _ViewOptionsKey(onClose: onClose, besideSearch: true),
        ),
        // 伙伴小屋 has a fixed place here, whatever list or host is showing.
@@ -737,7 +764,7 @@ index 089d531..81f6564 100644
        // The workspace switcher (once the host's workspace list has
        // arrived) and the list's options, then the status filters. With no
        // switcher the options sit beside the search bar instead of alone on an
-@@ -486,7 +488,7 @@ class _SessionList extends ConsumerWidget {
+@@ -489,7 +491,7 @@ class _SessionList extends ConsumerWidget {
      // DS Bot's conversations (its Bots' chats, groups, members' sessions)
      // fold into one row that opens the Bot pages.
      final botReady = ref.watch(dsBotProvider.select((s) => s.ready));
@@ -746,7 +773,7 @@ index 089d531..81f6564 100644
      if (scope.sessions.isEmpty && !showBots && ref.watch(drawerViewProvider).folders.isEmpty) {
        if (scope.readOnly) return _Centered(child: Text(readListStatusText(scope.status)));
        return workspace == null ? const _EmptyState() : const _WorkspaceEmptyState();
-@@ -876,7 +878,7 @@ class _EmptyState extends ConsumerWidget {
+@@ -891,7 +893,7 @@ class _EmptyState extends ConsumerWidget {
          actionLabel: l10n.shellStartEngine,
          onAction: () => unawaited(EngineControl.ensureStarted(ProviderScope.containerOf(context))),
        ),

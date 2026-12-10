@@ -1,24 +1,24 @@
 diff --git a/app/lib/links/app_links.dart b/app/lib/links/app_links.dart
-index 193112e..73474b3 100644
+index 3de0d9e..f259446 100644
 --- a/app/lib/links/app_links.dart
 +++ b/app/lib/links/app_links.dart
-@@ -52,6 +52,7 @@ import '../state/sessions_state.dart' show currentSessionProvider;
- import '../ui/share_hosted/hosted_link_host.dart' show registerHostedLinks;
+@@ -53,6 +53,7 @@ import '../ui/share_hosted/hosted_link_host.dart' show registerHostedLinks;
+ import 'link_router.dart';
  import 'page_links.dart' show pageLinkResolverProvider, registerPageLinks;
  import 'plugin_links.dart' show registerPluginLinks;
 +import 'session_links.dart' show registerSessionLinks;
+ import 'social_invite_links.dart';
  
- import '../l10n/l10n.dart';
- import 'share_consumption.dart';
-@@ -362,6 +363,7 @@ class _LinkHostState extends ConsumerState<LinkHost> {
-   late final VoidCallback _offHosted;
+ export 'link_router.dart';
+@@ -73,6 +74,7 @@ class _LinkHostState extends ConsumerState<LinkHost> {
    late final VoidCallback _offPlugins;
    late final VoidCallback _offPages;
+   late final VoidCallback _offSocial;
 +  late final VoidCallback _offSessions;
  
    @override
    void initState() {
-@@ -377,6 +379,7 @@ class _LinkHostState extends ConsumerState<LinkHost> {
+@@ -90,6 +92,7 @@ class _LinkHostState extends ConsumerState<LinkHost> {
        session: () => ref.read(currentSessionProvider),
        page: ref.read(pageLinkResolverProvider),
      );
@@ -26,7 +26,7 @@ index 193112e..73474b3 100644
      // After the first frame: the home route is laid out before a sheet opens.
      WidgetsBinding.instance.addPostFrameCallback((_) {
        if (mounted) _router.attach(context, toast: _toast);
-@@ -393,6 +396,7 @@ class _LinkHostState extends ConsumerState<LinkHost> {
+@@ -107,6 +110,7 @@ class _LinkHostState extends ConsumerState<LinkHost> {
      _offHosted();
      _offPlugins();
      _offPages();
