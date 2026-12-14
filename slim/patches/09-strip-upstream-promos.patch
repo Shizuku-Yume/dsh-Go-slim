@@ -1,0 +1,157 @@
+diff --git a/app/lib/ui/onboarding/welcome_page.dart b/app/lib/ui/onboarding/welcome_page.dart
+index 2ca3446..5624d90 100644
+--- a/app/lib/ui/onboarding/welcome_page.dart
++++ b/app/lib/ui/onboarding/welcome_page.dart
+@@ -1,6 +1,7 @@
+ import 'package:flutter/material.dart';
+
+ import '../../l10n/l10n.dart';
++import '../../slim/slim_flags.dart';
+ import '../../state/app_info.dart';
+ import '../common/fade_in.dart';
+ import '../fx/metal/metal_text.dart';
+@@ -52,7 +53,7 @@ class WelcomePage extends StatelessWidget {
+           ),
+         ),
+         const Spacer(flex: 6),
+-        const FadeSlideIn(delay: Duration(milliseconds: 280), child: UsageNoticeRow()),
++        if (!kSlimBuild) const FadeSlideIn(delay: Duration(milliseconds: 280), child: UsageNoticeRow()),
+         const SizedBox(height: 20),
+         FadeSlideIn(
+           delay: const Duration(milliseconds: 320),
+diff --git a/app/lib/ui/settings/privacy_page.dart b/app/lib/ui/settings/privacy_page.dart
+index bf23916..2a89ad7 100644
+--- a/app/lib/ui/settings/privacy_page.dart
++++ b/app/lib/ui/settings/privacy_page.dart
+@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+ import '../../l10n/l10n.dart';
++import '../../slim/slim_flags.dart';
+ import '../../state/credential_recovery.dart';
+ import '../../state/engine_settings_state.dart';
+ import '../engine_settings/namespace_copy.dart';
+@@ -52,7 +53,7 @@ class PrivacyPage extends ConsumerWidget {
+               ),
+             ],
+           ),
+-        const UsageStatsSection(),
++        if (!kSlimBuild) const UsageStatsSection(),
+         SettingsSection(
+           title: l10n.phoneLocalOcrTitle,
+           footer: Text('${l10n.phoneLocalOcrDisclosure}\n\n${l10n.phoneLocalOcrDetails}'),
+diff --git a/app/lib/ui/settings/search/settings_search.dart b/app/lib/ui/settings/search/settings_search.dart
+index 0de9204..def6677 100644
+--- a/app/lib/ui/settings/search/settings_search.dart
++++ b/app/lib/ui/settings/search/settings_search.dart
+@@ -151,6 +151,7 @@ class SettingsSearchIndex {
+         // Entries live on the parent page; check the destination and its ancestors.
+         if (spot == Spots.star ||
+             spot == Spots.community ||
++            spot == Spots.usageStats ||
+             spot == Spots.slimMode ||
+             spot == Spots.permissionPhoneConfirm ||
+             spot == Spots.phoneFiles ||
+diff --git a/app/lib/ui/shell/root_gate.dart b/app/lib/ui/shell/root_gate.dart
+index 34291db..5fbc551 100644
+--- a/app/lib/ui/shell/root_gate.dart
++++ b/app/lib/ui/shell/root_gate.dart
+@@ -69,7 +69,7 @@ OnboardingStep? initialOnboardingStep({
+   final freshWelcome =
+       needsRuntime && !prefs.localDeclined && prefs.setupStep == null && runtimeStepAsks(status) && !prefs.welcomeSeen;
+   if (freshWelcome) return OnboardingStep.welcome;
+-  if (!prefs.officialChannelsSeen && status.phase != RuntimePhase.installing) {
++  if (!kSlimBuild && !prefs.officialChannelsSeen && status.phase != RuntimePhase.installing) {
+     return OnboardingStep.officialChannels;
+   }
+   // Only a first install (nothing older to upgrade) that was not given up for
+@@ -455,7 +455,7 @@ class _RootGateState extends ConsumerState<RootGate> {
+             unawaited(ref.read(onboardingPrefsProvider.notifier).markWelcomeSeen());
+             _chooseRuntime = runtimeStepAsks(ref.read(localRuntimeProvider).status);
+             final seen = ref.read(onboardingPrefsProvider).officialChannelsSeen;
+-            _goTo(seen ? OnboardingStep.runtime : OnboardingStep.officialChannels);
++            _goTo((kSlimBuild || seen) ? OnboardingStep.runtime : OnboardingStep.officialChannels);
+           },
+           onOfficialChannelsDone: _afterOfficialChannels,
+           onRuntimeDone: _afterRuntime,
+diff --git a/app/lib/ui/shell/visit_calendar.dart b/app/lib/ui/shell/visit_calendar.dart
+index 37e3fda..d4e3935 100644
+--- a/app/lib/ui/shell/visit_calendar.dart
++++ b/app/lib/ui/shell/visit_calendar.dart
+@@ -15,6 +15,7 @@ import 'package:intl/intl.dart';
+
+ import '../../feel/feel.dart';
+ import '../../l10n/l10n.dart';
++import '../../slim/slim_flags.dart';
+ import '../../state/github_stars_state.dart';
+ import '../../state/visit_days_state.dart';
+ import '../common/app_sheet.dart';
+@@ -71,7 +72,7 @@ class _VisitCalendarState extends ConsumerState<VisitCalendar> with SingleTicker
+     _month = DateTime(now.year, now.month);
+     WidgetsBinding.instance.addPostFrameCallback((_) {
+       if (!mounted) return;
+-      unawaited(ref.read(githubStarsProvider.notifier).refresh());
++      if (!kSlimBuild) unawaited(ref.read(githubStarsProvider.notifier).refresh());
+       // Open across midnight: today still counts.
+       unawaited(ref.read(visitDaysProvider.notifier).mark());
+       ref.listenManual(visitDaysProvider, (_, visits) => _begin(visits), fireImmediately: true);
+@@ -117,7 +118,7 @@ class _VisitCalendarState extends ConsumerState<VisitCalendar> with SingleTicker
+     final l10n = context.l10n;
+     final scheme = Theme.of(context).colorScheme;
+     final visits = ref.watch(visitDaysProvider);
+-    final stars = ref.watch(githubStarsProvider);
++    final stars = kSlimBuild ? null : ref.watch(githubStarsProvider);
+     final now = ref.watch(visitClockProvider)();
+     final today = dayKey(now);
+     // Until today's bubble is lit, the counts are yesterday's; they roll on with it.
+@@ -198,7 +199,7 @@ class _VisitCalendarState extends ConsumerState<VisitCalendar> with SingleTicker
+                   ),
+                   const SizedBox(height: 28),
+                   const TalkHeatmap(),
+-                  if (stars != null) ...[
++                  if (!kSlimBuild && stars != null) ...[
+                     const SizedBox(height: 20),
+                     // Goes to the project's page, as 关于's 「给 dsh-go 点个 star」 does.
+                     Pressable(
+diff --git a/app/lib/ui/update/update_sheet.dart b/app/lib/ui/update/update_sheet.dart
+index 21ef4b4..e52ac3a 100644
+--- a/app/lib/ui/update/update_sheet.dart
++++ b/app/lib/ui/update/update_sheet.dart
+@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ import 'package:url_launcher/url_launcher.dart';
+
+ import '../../l10n/l10n.dart';
++import '../../slim/slim_flags.dart';
+ import '../../state/star_prompt.dart' show starPromptGateProvider, starPromptProvider;
+ import '../../state/update_state.dart';
+ import '../../update/release.dart' show releaseNotesFor;
+@@ -619,7 +620,7 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
+     switch (update.task) {
+       case UpdateTaskPhase.idle:
+         // Public builds also ask for a star here, until the star prompt is answered.
+-        final askStar = ref.watch(starPromptGateProvider) && !ref.watch(starPromptProvider).finished;
++        final askStar = !kSlimBuild && ref.watch(starPromptGateProvider) && !ref.watch(starPromptProvider).finished;
+         void star() => unawaited(
+           openStarProject(ProviderScope.containerOf(context, listen: false), ScaffoldMessenger.maybeOf(context)),
+         );
+diff --git a/app/lib/usage/usage_net.dart b/app/lib/usage/usage_net.dart
+index e05f5f2..056023c 100644
+--- a/app/lib/usage/usage_net.dart
++++ b/app/lib/usage/usage_net.dart
+@@ -9,6 +9,7 @@ import 'dart:io';
+ import 'package:flutter/foundation.dart';
+ import 'package:flutter/services.dart';
+
++import '../slim/slim_flags.dart';
+ import '../state/app_info.dart';
+ import 'usage_ledger.dart';
+
+@@ -42,7 +43,7 @@ Uri? usageEndpointFrom(String text) {
+ /// pointed at a test endpoint. Debug runs and tests stay out of the numbers
+ /// (tests switch it on where they check it).
+ abstract final class UsageBuild {
+-  static bool active = kReleaseMode || usageEndpointFrom(_endpointOverride) != null;
++  static bool active = !kSlimBuild && (kReleaseMode || usageEndpointFrom(_endpointOverride) != null);
+ }
+
+ /// One POST; a seam so tests never touch the network.
