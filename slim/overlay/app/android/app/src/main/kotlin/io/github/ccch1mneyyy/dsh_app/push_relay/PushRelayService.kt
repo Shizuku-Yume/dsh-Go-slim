@@ -380,6 +380,7 @@ internal class PushRelayService : Service() {
             val body = obj.optString("body", "")
             val fullText = obj.optString("fullText", "").ifBlank { null }
             val kind = obj.optString("kind", "done")
+            val mood = obj.optString("mood", "").ifBlank { null }
             val attention = obj.optBoolean("attention", false)
 
             val post = ChatNotifier.Post(
@@ -395,6 +396,7 @@ internal class PushRelayService : Service() {
                 eventId = id.ifBlank { null },
                 canApprove = false,
                 fullText = fullText,
+                mood = mood,
             )
             Handler(Looper.getMainLooper()).post {
                 ChatNotifier(applicationContext).show(post)

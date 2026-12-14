@@ -1,0 +1,570 @@
+diff --git a/app/lib/ui/chat/chat_list.dart b/app/lib/ui/chat/chat_list.dart
+index fd3eb29..8e0119f 100644
+--- a/app/lib/ui/chat/chat_list.dart
++++ b/app/lib/ui/chat/chat_list.dart
+@@ -15,6 +15,7 @@ import 'package:flutter/scheduler.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+ import '../../l10n/l10n.dart';
++import '../../mutsumi/mutsumi_reactions.dart';
+ import '../../pets/pet_signals.dart' show petHeadroomProvider;
+ import '../../plugins/native/native_surface.dart' show nativeTurnNoteProvider;
+ import '../../state/agents_state.dart' show hostSessionsProvider, selectConversation;
+@@ -110,6 +111,7 @@ class ChatList extends ConsumerStatefulWidget {
+     this.onResend,
+     this.onQuote,
+     this.onToast,
++    this.allowReactions = false,
+     this.onSwitchModel,
+     this.toTop,
+   });
+@@ -157,6 +159,9 @@ class ChatList extends ConsumerStatefulWidget {
+   /// null: the plain SnackBar.
+   final ComposerToast? onToast;
+
++  /// Only the editable chat, not a read-only Bot record or one-shot conversation.
++  final bool allowReactions;
++
+   /// 「换模型」 on a turn the engine refused for its model; the screen opens
+   /// the model sheet for this conversation. Null leaves the action out.
+   final VoidCallback? onSwitchModel;
+@@ -166,6 +171,62 @@ class ChatList extends ConsumerStatefulWidget {
+ }
+
+ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMixin, _Landing {
++  MutsumiReactions? _reactions;
++
++  void _bindReactions(HostRef host) {
++    final id = widget.sessionId;
++    final connection = widget.allowReactions && ref.watch(currentSessionProvider) == id
++        ? ref.watch(activeConnectionProvider.select((value) => value.asData?.value))
++        : null;
++    final carrier = connection?.client.carrier;
++    if (carrier is! DshHttpCarrier ||
++        connection?.kind != host.kind ||
++        (!host.isLocal && connection?.hostId != host.id)) {
++      if (_reactions != null) {
++        _reactions = null;
++        _forgetBuiltRows();
++      }
++      return;
++    }
++
++    if (_reactions?.sessionId != id || !identical(_reactions?.carrier, carrier)) {
++      late final MutsumiReactions reactions;
++      reactions = MutsumiReactions(
++        carrier,
++        id,
++        isCurrent: () =>
++            mounted &&
++            identical(_reactions, reactions) &&
++            widget.allowReactions &&
++            widget.sessionId == id &&
++            ref.read(currentSessionProvider) == id &&
++            ref.read(activeHostProvider) == host &&
++            identical(ref.read(activeConnectionProvider).asData?.value?.client.carrier, carrier),
++        changed: () => setState(_forgetBuiltRows),
++        failed: (error) {
++          final message = switch (error) {
++            DshHttpException(:final statusCode) => '表态请求失败：HTTP $statusCode',
++            DshProtocolException(:final message) => message,
++            _ => '表态请求失败：${error.runtimeType}',
++          };
++          if (widget.onToast case final toast?) {
++            toast(message);
++          } else {
++            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
++          }
++        },
++      );
++      _reactions = reactions;
++      _forgetBuiltRows();
++      _afterFrame(() => unawaited(reactions.refresh()));
++    }
++    // Observe actual transitions, even when a short turn starts and ends
++    // between frames. Text deltas and older history never trigger a read.
++    ref.listen(chatProvider(id).select((s) => s.running), (wasRunning, running) {
++      if (wasRunning == true && !running) unawaited(_reactions?.refresh());
++    });
++  }
++
+   /// A failed turn is being run again (see [_noticeAction]).
+   bool _rerunning = false;
+
+@@ -1176,6 +1237,7 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
+     final s = ref.watch(chatProvider(widget.sessionId));
+     _running = s.running;
+     final host = ref.watch(activeHostProvider);
++    _bindReactions(host);
+     final versionFlags = widget.onResend == null
+         ? null
+         : ref.watch(
+@@ -1576,6 +1638,7 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
+     final stamp = _Landing._replyStamp(item);
+     final message = AssistantMessage(
+       item: item,
++      reactions: item.seq == null ? null : _reactions?.target('a${item.seq}'),
+       showActions: showActions,
+       onBranch: branchable ? () => _branch(item) : null,
+       branching: _forkingId == item.id,
+@@ -1880,6 +1943,7 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
+   Widget _userBubble(String key, UserChatItem item) {
+     final bubble = UserBubble(
+       text: withoutAppNotes(item.text),
++      reactions: _reactions?.target('u${item.seq}'),
+       attachments: item.images.isEmpty && item.files.isEmpty
+           ? null
+           : SentAttachments.echoed(sessionId: widget.sessionId, images: item.images, files: item.files),
+diff --git a/app/lib/ui/chat/chat_screen.dart b/app/lib/ui/chat/chat_screen.dart
+index cc5b897..2587d78 100644
+--- a/app/lib/ui/chat/chat_screen.dart
++++ b/app/lib/ui/chat/chat_screen.dart
+@@ -20,6 +20,7 @@ import '../engine/file_sharing_actions.dart';
+ import '../engine/root_maintenance_banner.dart';
+ import '../../feel/feel.dart';
+ import '../../l10n/l10n.dart';
++import '../../mutsumi/sticker_picker_sheet.dart';
+ import '../../notify/chat_alerts.dart' show AlertKind, approvalText, questionText;
+ import '../../runtime/local_footprint.dart' show RuntimeMissing;
+ import '../../runtime/runtime_bridge.dart' show RuntimePhase;
+@@ -1286,6 +1287,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
+     try {
+       final choice = await showPlusPanel(
+         context,
++        stickers: true,
+         files: canStageFiles(ref.read(activeConnectionProvider).value, ref.read(activeHostProvider)),
+         sessionId: ref.read(currentSessionProvider),
+         generate: ref.read(mediaPluginProvider) != MediaPluginState.absent,
+@@ -1306,11 +1308,30 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
+         }
+         return;
+       }
+-      if (choice is! AttachChoice || !ownsDraft()) return;
++      if (!ownsDraft() || (choice is! AttachChoice && choice is! StickerChoice)) return;
+       if (room <= 0) {
+         _toast(appL10n.chatAttachmentLimit(maxAttachments));
+         return;
+       }
++      if (choice is StickerChoice) {
++        if (!mounted) return;
++        final sticker = await showMutsumiStickerSheet(context);
++        if (sticker == null || !ownsDraft()) return;
++        try {
++          final bytes = await sticker.bytes();
++          if (!ownsDraft()) return;
++          final draft = DraftAttachment.sniff(sticker.file, bytes);
++          if (draft.mediaType != 'image/webp') {
++            _toast('贴纸不是有效的 WebP 图片：${sticker.file}');
++            return;
++          }
++          _addDrafts([draft]);
++        } on FlutterError catch (error) {
++          if (ownsDraft()) _toast(chatErrorText(error, action: '贴纸读取失败：${sticker.file}'));
++        }
++        return;
++      }
++      if (choice is! AttachChoice) return;
+       final source = choice.source;
+       final picker = ref.read(attachmentPickerProvider);
+       final PickedAttachments picked;
+@@ -2252,6 +2273,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
+                                       onResend: _resend,
+                                       onQuote: readOnly ? null : (passage) => _quote(sessionId, passage),
+                                       onToast: _composerToast,
++                                      allowReactions: !readOnly,
+                                       onSwitchModel: readOnly ? null : _switchModel,
+                                     ),
+                                   ),
+diff --git a/app/lib/ui/chat/render/markdown_image.dart b/app/lib/ui/chat/render/markdown_image.dart
+index 507291e..80abb52 100644
+--- a/app/lib/ui/chat/render/markdown_image.dart
++++ b/app/lib/ui/chat/render/markdown_image.dart
+@@ -14,6 +14,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ import 'package:gpt_markdown/custom_widgets/svg_image.dart' show NetworkSvg, isSvgUrl, memorySvg;
+
+ import '../../../l10n/l10n.dart';
++import '../../../mutsumi/mutsumi_stickers.dart';
+ import '../../../state/artifact_files.dart';
+ import '../../../state/artifacts.dart';
+ import '../../../state/chat_state.dart';
+@@ -161,9 +162,7 @@ class MarkdownGalleryScope extends InheritedWidget {
+       if (element.widget is MarkdownGalleryScope) return;
+       if (element is StatefulElement && element.state is _MarkdownImageState) {
+         final image = element.state as _MarkdownImageState;
+-        if (image._source is WorkspaceImageSource && image._engineUrl == null
+-            ? image._workspaceGallery
+-            : image._galleryImage != null) {
++        if (image._isWorkspace ? image._workspaceGallery : image._galleryImage != null) {
+           images.add(image);
+         }
+         return;
+@@ -459,6 +458,8 @@ class _MarkdownImageState extends ConsumerState<MarkdownImage> {
+
+   /// An image the connected engine serves itself: read with its cookie.
+   String? _engineUrl;
++  String? _stickerUrl;
++  bool get _isWorkspace => _source is WorkspaceImageSource && _engineUrl == null && _stickerUrl == null;
+   Future<LoadedImage>? _future;
+   LoadedImage? _loaded;
+   Object? _error;
+@@ -487,6 +488,24 @@ class _MarkdownImageState extends ConsumerState<MarkdownImage> {
+   void _resolve() {
+     final source = _source;
+     final url = source is WebImageSource ? source.url : widget.url.trim();
++    // Wait only on a candidate's local manifest. Never start the authenticated
++    // reader (or a web request) speculatively while the manifest is loading.
++    final file = MutsumiStickers.candidate(url);
++    if (file != null) {
++      final pack = ref.read(mutsumiStickersProvider);
++      if (!pack.hasValue || pack.requireValue.knownFiles.contains(file)) {
++        _stickerUrl = url;
++        _engineUrl = null;
++        _sessionId = null;
++        _path = null;
++        _turn = null;
++        _future = null;
++        _loaded = pack.hasValue ? RasterImage(AssetImage('assets/mutsumi_stickers/$file')) : null;
++        _error = pack.error;
++        return;
++      }
++    }
++    _stickerUrl = null;
+     final engine =
+         (source is WebImageSource || source is WorkspaceImageSource) &&
+         (ref.read(artifactFilesProvider).connection?.client.isEngineUrl(url) ?? false);
+@@ -575,6 +594,11 @@ class _MarkdownImageState extends ConsumerState<MarkdownImage> {
+     _inlineProvider?.evict();
+     setState(() {
+       _attempt += 1;
++      if (_stickerUrl != null) {
++        if (_error != null) ref.invalidate(mutsumiStickersProvider);
++        _resolve();
++        return;
++      }
+       final source = _source;
+       if (_engineUrl != null) {
+         ref.read(engineImageReaderProvider).forget('', _engineUrl!);
+@@ -634,9 +658,7 @@ class _MarkdownImageState extends ConsumerState<MarkdownImage> {
+       return;
+     }
+     if (image != null) {
+-      final group = MarkdownGalleryScope._imagesOf(context)
+-          .where((state) => state._source is! WorkspaceImageSource || state._engineUrl != null)
+-          .toList();
++      final group = MarkdownGalleryScope._imagesOf(context).where((state) => !state._isWorkspace).toList();
+       final initial = group.indexOf(this);
+       unawaited(
+         openPreview(
+@@ -658,29 +680,36 @@ class _MarkdownImageState extends ConsumerState<MarkdownImage> {
+   @override
+   Widget build(BuildContext context) {
+     if (_turn case final turn?) ref.watch(turnWorkspaceImageReaderProvider(turn));
+-    // A replaced connection has its own cookie and cache: read through it again.
+-    ref.listen(artifactFilesProvider.select((files) => files.connection?.client), (_, _) {
+-      if (_source is! WebImageSource && _source is! WorkspaceImageSource) return;
+-      setState(() {
+-        _engineUrl = null;
+-        // A workspace path can stay the same across clients. Retire its read
+-        // before resolving it, including a completion still in flight.
+-        _future = null;
+-        _loaded = null;
+-        _error = null;
+-        _resolve();
+-      });
+-    });
+     final l10n = context.l10n;
+-    final client = ref.watch(artifactFilesProvider.select((files) => files.connection?.client));
+-    _emojiSide =
+-        _engineUrl != null &&
+-            client != null &&
+-            widget.width == null &&
+-            widget.height == null &&
+-            _inlineEmoji(_engineUrl!)
+-        ? MarkdownImageFont.of(context) * ref.watch(emojiSizeProvider(client))
+-        : null;
++    if (_stickerUrl case final url?) {
++      ref.listen(mutsumiStickersProvider, (_, _) => setState(_resolve));
++      _emojiSide = widget.width == null && widget.height == null && _inlineEmoji(url)
++          ? MarkdownImageFont.of(context) * 1.5
++          : null;
++    } else {
++      // A replaced connection has its own cookie and cache: read through it again.
++      ref.listen(artifactFilesProvider.select((files) => files.connection?.client), (_, _) {
++        if (_source is! WebImageSource && _source is! WorkspaceImageSource) return;
++        setState(() {
++          _engineUrl = null;
++          // A workspace path can stay the same across clients. Retire its read
++          // before resolving it, including a completion still in flight.
++          _future = null;
++          _loaded = null;
++          _error = null;
++          _resolve();
++        });
++      });
++      final client = ref.watch(artifactFilesProvider.select((files) => files.connection?.client));
++      _emojiSide =
++          _engineUrl != null &&
++              client != null &&
++              widget.width == null &&
++              widget.height == null &&
++              _inlineEmoji(_engineUrl!)
++          ? MarkdownImageFont.of(context) * ref.watch(emojiSizeProvider(client))
++          : null;
++    }
+     _galleryImage = null;
+     _workspaceGallery = false;
+     // A media card above already shows this file: not a second time. Only
+@@ -722,6 +751,7 @@ class _MarkdownImageState extends ConsumerState<MarkdownImage> {
+       };
+     }
+
++    if (_stickerUrl != null) return Semantics(image: true, label: name, child: read());
+     final source = _source;
+     final Widget child;
+     switch (source) {
+@@ -847,7 +877,9 @@ class _MarkdownImageState extends ConsumerState<MarkdownImage> {
+   void _actions(ImageProvider provider) => showImageActions(
+     context,
+     image: provider,
+-    load: () => imageProviderBytes(provider),
++    load: () async => provider is AssetImage
++        ? Uint8List.sublistView(await rootBundle.load(provider.assetName))
++        : imageProviderBytes(provider),
+     name: imageDisplayName(widget.url),
+   );
+ }
+diff --git a/app/lib/ui/chat/widgets/assistant_message.dart b/app/lib/ui/chat/widgets/assistant_message.dart
+index 69821ac..a043838 100644
+--- a/app/lib/ui/chat/widgets/assistant_message.dart
++++ b/app/lib/ui/chat/widgets/assistant_message.dart
+@@ -9,6 +9,8 @@ import 'package:flutter/material.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+ import '../../../l10n/l10n.dart';
++import '../../../mutsumi/mutsumi_reactions.dart';
++import '../../../mutsumi/reaction_widgets.dart';
+ import '../../../speech/read_aloud.dart';
+ import '../../speech/speech_ui.dart';
+ import '../../common/expand_reveal.dart';
+@@ -60,6 +62,7 @@ class AssistantMessage extends StatefulWidget {
+     this.footnote,
+     this.onTap,
+     this.stamp,
++    this.reactions,
+   });
+
+   final AssistantChatItem item;
+@@ -92,6 +95,7 @@ class AssistantMessage extends StatefulWidget {
+   /// The line under the text that a tap opens (when it was answered, by which
+   /// model), above the actions.
+   final Widget? stamp;
++  final ReactionTarget? reactions;
+
+   @override
+   State<AssistantMessage> createState() => _AssistantMessageState();
+@@ -239,6 +243,7 @@ class _AssistantMessageState extends State<AssistantMessage> {
+             ),
+           ),
+         if (item.interrupted) const _InterruptedMark(),
++        if (widget.reactions case final target?) ReactionPills(target),
+         ?widget.stamp,
+         // 一轮结束时和输入条上的胶囊同一节奏展开:胶囊收回多少,这里长出
+         // 多少,回答不会先被顶上去再落回来。打开对话时已结束的轮直接展开。
+@@ -367,6 +372,7 @@ class _AssistantMessageState extends State<AssistantMessage> {
+     final onQuote = widget.onQuote;
+     final action = await showMessageMenu(
+       context,
++      headerExtra: widget.reactions == null ? null : ReactionBar(widget.reactions!),
+       text: text,
+       // Plugins' items for this reply, under each plugin's name.
+       extra: nativeMessageMenuGroups(context, widget.item, text: markdown),
+diff --git a/app/lib/ui/chat/widgets/message_menu.dart b/app/lib/ui/chat/widgets/message_menu.dart
+index d269270..bf08742 100644
+--- a/app/lib/ui/chat/widgets/message_menu.dart
++++ b/app/lib/ui/chat/widgets/message_menu.dart
+@@ -80,6 +80,7 @@ Future<MessageAction?> showMessageMenu(
+   required String text,
+   required List<MessageAction> actions,
+   List<MenuGroup> extra = const [],
++  Widget? headerExtra,
+ }) {
+   Feel.press();
+   final ordered = [
+@@ -93,6 +94,7 @@ Future<MessageAction?> showMessageMenu(
+     isScrollControlled: true,
+     builder: (sheet) => MenuSheet(
+       preview: MenuTextPreview(text),
++      headerExtra: headerExtra,
+       groups: [
+         for (final forks in [false, true])
+           [
+@@ -169,9 +171,10 @@ class MenuItem {
+ /// [groups] as one card (empty groups are skipped). Taller than the screen,
+ /// it scrolls.
+ class MenuSheet extends StatelessWidget {
+-  const MenuSheet({super.key, required this.preview, required this.groups, this.titles = const []});
++  const MenuSheet({super.key, required this.preview, required this.groups, this.titles = const [], this.headerExtra});
+
+   final Widget preview;
++  final Widget? headerExtra;
+   final List<List<MenuItem>> groups;
+
+   /// Titles of [groups] by index (none past its end, or null).
+@@ -191,6 +194,7 @@ class MenuSheet extends StatelessWidget {
+           crossAxisAlignment: CrossAxisAlignment.stretch,
+           children: [
+             Padding(padding: const EdgeInsets.fromLTRB(previewInset, 0, previewInset, 10), child: preview),
++            ?headerExtra,
+             for (final (index, group) in groups.indexed)
+               if (group.isNotEmpty)
+                 SheetGroup(
+diff --git a/app/lib/ui/chat/widgets/plus_panel.dart b/app/lib/ui/chat/widgets/plus_panel.dart
+index 79d4d7b..056ca84 100644
+--- a/app/lib/ui/chat/widgets/plus_panel.dart
++++ b/app/lib/ui/chat/widgets/plus_panel.dart
+@@ -60,6 +60,11 @@ final class AttachChoice extends PlusChoice {
+   final AttachSource source;
+ }
+
++/// Pick a bundled sticker for the draft, not a sent message.
++final class StickerChoice extends PlusChoice {
++  const StickerChoice();
++}
++
+ /// 「生成」: into generation mode.
+ final class GenerateChoice extends PlusChoice {
+   const GenerateChoice();
+@@ -95,6 +100,7 @@ Future<PlusChoice?> showPlusPanel(
+   BuildContext context, {
+   bool files = true,
+   bool generate = false,
++  bool stickers = false,
+   bool call = false,
+   String? sessionId,
+ }) {
+@@ -105,7 +111,8 @@ Future<PlusChoice?> showPlusPanel(
+       top: false,
+       child: SingleChildScrollView(
+         child: SheetNavigator(
+-          root: (_) => _PlusRoot(files: files, generate: generate, call: call, sessionId: sessionId),
++          root: (_) =>
++              _PlusRoot(files: files, generate: generate, stickers: stickers, call: call, sessionId: sessionId),
+         ),
+       ),
+     ),
+@@ -127,10 +134,17 @@ Future<void> showPermissionSheet(BuildContext context, String sessionId) {
+ }
+
+ class _PlusRoot extends ConsumerWidget {
+-  const _PlusRoot({required this.files, required this.generate, required this.call, required this.sessionId});
++  const _PlusRoot({
++    required this.files,
++    required this.generate,
++    required this.stickers,
++    required this.call,
++    required this.sessionId,
++  });
+
+   final bool files;
+   final bool generate;
++  final bool stickers;
+   final bool call;
+   final String? sessionId;
+
+@@ -143,21 +157,35 @@ class _PlusRoot extends ConsumerWidget {
+       (AttachChoice(AttachSource.gallery), AppIcons.gallery, l10n.chatGallery, 0),
+       (AttachChoice(AttachSource.camera), AppIcons.camera, l10n.chatTakePhoto, 2),
+       if (files) (AttachChoice(AttachSource.files), AppIcons.files, l10n.chatFile, 4),
++      if (stickers) (const StickerChoice(), AppIcons.reaction, '睦睦贴纸', 3),
+       if (generate) (const GenerateChoice(), AppIcons.generateMedia, l10n.mediaGenerateTile, 6),
+       if (call) (const CallChoice(), AppIcons.call, l10n.speechCallTile, 1),
+     ];
++    final columns = tiles.length > 4 ? 4 : tiles.length;
+     return Column(
+       mainAxisSize: MainAxisSize.min,
+       crossAxisAlignment: CrossAxisAlignment.stretch,
+       children: [
+         Padding(
+           padding: const EdgeInsets.fromLTRB(PlusPanelMetrics.side, 4, PlusPanelMetrics.side, 0),
+-          child: Row(
++          child: Column(
+             spacing: PlusPanelMetrics.gap,
+             children: [
+-              for (final (choice, icon, label, tint) in tiles)
+-                Expanded(
+-                  child: PlusTile(icon: icon, label: label, tint: tint, onTap: () => Navigator.pop(context, choice)),
++              for (var start = 0; start < tiles.length; start += columns)
++                Row(
++                  spacing: PlusPanelMetrics.gap,
++                  children: [
++                    for (final (choice, icon, label, tint) in tiles.skip(start).take(columns))
++                      Expanded(
++                        child: PlusTile(
++                          icon: icon,
++                          label: label,
++                          tint: tint,
++                          onTap: () => Navigator.pop(context, choice),
++                        ),
++                      ),
++                    for (var i = tiles.length; i < start + columns; i++) const Spacer(),
++                  ],
+                 ),
+             ],
+           ),
+diff --git a/app/lib/ui/chat/widgets/user_bubble.dart b/app/lib/ui/chat/widgets/user_bubble.dart
+index 3991cbe..9f09d14 100644
+--- a/app/lib/ui/chat/widgets/user_bubble.dart
++++ b/app/lib/ui/chat/widgets/user_bubble.dart
+@@ -4,6 +4,8 @@
+
+ import 'package:flutter/material.dart';
+
++import '../../../mutsumi/mutsumi_reactions.dart';
++import '../../../mutsumi/reaction_widgets.dart';
+ import '../../../state/composer_quote.dart' show splitQuote;
+ import '../../common/expand_reveal.dart';
+ import '../../theme/app_icons.dart';
+@@ -43,6 +45,7 @@ class UserBubble extends StatelessWidget {
+     this.onQuote,
+     this.onTap,
+     this.stamp,
++    this.reactions,
+   });
+
+   final String text;
+@@ -70,6 +73,7 @@ class UserBubble extends StatelessWidget {
+
+   /// The line under the bubble that a tap opens (when it was sent).
+   final Widget? stamp;
++  final ReactionTarget? reactions;
+
+   /// What the bubble shows: a generation request without its header.
+   String get _shown => GenerateHeader.parse(text)?.description ?? text;
+@@ -79,6 +83,7 @@ class UserBubble extends StatelessWidget {
+     final onQuote = this.onQuote;
+     final action = await showMessageMenu(
+       context,
++      headerExtra: reactions == null ? null : ReactionBar(reactions!),
+       // 菜单顶部的预览也是显示,同样遮挡;预览会把 `**` 当粗体删掉,
+       // 所以这里用 •。
+       text: maskSecrets(_shown, mark: '•'),
+@@ -243,6 +248,7 @@ class UserBubble extends StatelessWidget {
+                     child: GenerateParamsLine(header: header),
+                   ),
+                 ),
++              if (reactions case final target?) ReactionPills(target, end: true),
+               ?stamp,
+               _PendingSlot(label: pendingLabel, icon: pendingIcon, actions: pendingActions),
+             ],
+diff --git a/app/pubspec.yaml b/app/pubspec.yaml
+index 8a5c900..133b420 100644
+--- a/app/pubspec.yaml
++++ b/app/pubspec.yaml
+@@ -167,6 +167,7 @@ flutter:
+
+   assets:
+     - assets/licenses/streaming-asr-model-APACHE-2.0.txt
++    - assets/mutsumi_stickers/
+     # Full upstream WebRTC Android release notices, shown by LicenseRegistry.
+     - assets/licenses/webrtc-150.7871.04.md
+     # Unicode 15.0 tables used by pet archive filename normalization.

@@ -1,0 +1,152 @@
+diff --git a/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/ChatNotifier.kt b/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/ChatNotifier.kt
+index 1d8c0eb986cd103d21467b0c3f9460b11e1a09d5..26af4e3dcf7b519ce6a39f187988f95e0131e9b3 100644
+--- a/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/ChatNotifier.kt
++++ b/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/ChatNotifier.kt
+@@ -60,6 +60,7 @@ class ChatNotifier(private val app: Context) {
+         val eventId: String?,
+         val canApprove: Boolean = false,
+         val fullText: String? = null,
++        val mood: String? = null,
+     )
+
+     private val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+@@ -118,6 +119,7 @@ class ChatNotifier(private val app: Context) {
+             .setPublicVersion(public)
+             .setGroup(tag)
+             .setContentIntent(openIntent(post, tag, id))
++        if (!locked) builder.setLargeIcon(MutsumiAvatar.forAlert(app, post.mood, post.kind))
+         if (post.attention) builder.setCategory(Notification.CATEGORY_REMINDER)
+         // The floating pet is out and its bubble says 做完了 / 出错了: posted, but no banner, no sound.
+         io.github.ccch1mneyyy.dsh_app.pet.ResultSilence.apply(builder, tag, post.attention)
+diff --git a/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/LiveActivity.kt b/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/LiveActivity.kt
+index 0ef9d89f5a973327258466cb1848f16d620611bb..74ac240a220c97ebd5d1e78981a040a06f0ea82a 100644
+--- a/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/LiveActivity.kt
++++ b/app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/notify/LiveActivity.kt
+@@ -312,7 +312,12 @@ object LiveActivity {
+         ensureChannel(ctx, nm)
+         val color = ThemeAccent.notificationColor(ctx)
+         // Phone control shows the app DSH works in; otherwise the pet doing what the activity says.
+-        val picture = c.iconApp?.let { app -> phoneIcon?.takeIf { it.first == app }?.second } ?: c.packId?.let { portraitOf(ctx, it, c.mood) }
++        val picture = if (c.kind == LiveContent.Kind.PHONE) {
++            c.iconApp?.let { app -> phoneIcon?.takeIf { it.first == app }?.second }
++                ?: c.packId?.let { portraitOf(ctx, it, c.mood) }
++        } else {
++            c.packId?.let { portraitOf(ctx, it, c.mood) } ?: MutsumiAvatar.forLive(ctx, c.mood, c.kind)
++        }
+         val builder = Notification.Builder(ctx, CHANNEL)
+             .setSmallIcon(R.drawable.ic_stat_dsh)
+             .setColor(color)
+diff --git a/app/lib/notify/live_activity.dart b/app/lib/notify/live_activity.dart
+index 2d0b132a533e3ef7e54ecd6845f8ad1f71bce40d..0eb7a480c8c7eb8686adbf538d290e41ae510385 100644
+--- a/app/lib/notify/live_activity.dart
++++ b/app/lib/notify/live_activity.dart
+@@ -127,8 +127,10 @@ LiveActivity? liveActivityOf({
+   bool showFailed = true,
+   LiveTurnDetails? details,
+   String chipMode = 'status',
++  bool mutsumiVoice = false,
+ }) {
+   final l10n = appL10n;
++  String voice(String zh, String en) => AppLocale.isEnglish ? en : zh;
+   final roots = {for (final r in runs) PetTarget(r.host, r.root)};
+   final running = roots.isNotEmpty;
+   final target = pet.target ?? (running ? roots.first : null);
+@@ -195,7 +197,17 @@ LiveActivity? liveActivityOf({
+       PetStateName.sweeping => (l10n.liveSweeping, l10n.liveChipSweeping),
+       _ => (l10n.liveThinking, l10n.liveChipThinking),
+     };
+-    final statusLine = (details != null && details.activityLine.isNotEmpty) ? details.activityLine : defaultText;
++    final voicedDefault = !mutsumiVoice
++        ? defaultText
++        : switch (state) {
++            PetStateName.working => voice('认真敲代码中…', 'Typing away…'),
++            PetStateName.juggling => voice('翻找东西中…', 'Looking through things…'),
++            PetStateName.sweeping => voice('收拾桌面上…', 'Tidying up…'),
++            _ => voice('歪头想一想…', 'Let me think…'),
++          };
++    final statusLine = details != null && details.activityLine.isNotEmpty
++        ? details.activityLine
++        : voicedDefault;
+     final parts = <String>[
+       if (details != null && details.stepCount > 0) '第 ${details.stepCount} 步',
+       statusLine,
+@@ -218,15 +230,31 @@ LiveActivity? liveActivityOf({
+       final question = request?.question ?? false;
+       return make(
+         LiveKind.waiting,
+-        counted(question ? l10n.commonWaitingAnswer : l10n.commonWaitingApproval),
++        counted(
++          mutsumiVoice
++              ? (question
++                    ? voice('在等主人回话', 'Waiting for your reply')
++                    : voice('主人看一眼这里', 'Could you take a look?'))
++              : (question ? l10n.commonWaitingAnswer : l10n.commonWaitingApproval),
++        ),
+         question ? l10n.liveChipQuestion : l10n.liveChipApproval,
+         l10n.livePublicWaiting,
+         eventId: request?.key,
+       );
+     case PetStateName.attention when !pet.foreground && showDone:
+-      return make(LiveKind.done, l10n.statePetDone, l10n.liveChipDone, l10n.livePublicDone);
++      return make(
++        LiveKind.done,
++        mutsumiVoice ? voice('搞定啦', 'All done!') : l10n.statePetDone,
++        l10n.liveChipDone,
++        l10n.livePublicDone,
++      );
+     case PetStateName.error when !pet.foreground && showFailed:
+-      return make(LiveKind.failed, l10n.statePetFailed, l10n.liveChipFailed, l10n.livePublicFailed);
++      return make(
++        LiveKind.failed,
++        mutsumiVoice ? voice('唔，卡住了', 'Hmm, I got stuck') : l10n.statePetFailed,
++        l10n.liveChipFailed,
++        l10n.livePublicFailed,
++      );
+     case PetStateName.thinking || PetStateName.working || PetStateName.juggling || PetStateName.sweeping:
+       return runningAs(pet.state);
+     default:
+diff --git a/app/lib/state/live_activity_state.dart b/app/lib/state/live_activity_state.dart
+index 2fa6d64ef44649c969af57dd949aeb6e6cbdd59b..27f7136c6e64747f910162a473c859633269c54b 100644
+--- a/app/lib/state/live_activity_state.dart
++++ b/app/lib/state/live_activity_state.dart
+@@ -32,6 +32,8 @@ final liveActivityProvider = Provider<LiveActivity?>((ref) {
+   final prefs = ref.watch(notifyPrefsProvider);
+   final pet = ref.watch(petStateProvider);
+   final chipMode = ref.watch(liveIslandChipModeProvider);
++  final mutsumiVoice = ref.watch(operatingSystemProvider) == 'android' &&
++      ref.watch(liveIslandMutsumiVoiceProvider);
+   final activeHost = ref.watch(activeHostProvider);
+   final currentSid = ref.watch(currentSessionProvider);
+   final target = pet.target ?? (signals.runs.isNotEmpty ? PetTarget(signals.runs.first.host, signals.runs.first.root) : null);
+@@ -49,6 +51,7 @@ final liveActivityProvider = Provider<LiveActivity?>((ref) {
+     showFailed: prefs.failed,
+     details: details,
+     chipMode: chipMode.wire,
++    mutsumiVoice: mutsumiVoice,
+   );
+ });
+
+diff --git a/app/lib/ui/settings/notification_settings.dart b/app/lib/ui/settings/notification_settings.dart
+index 5f6e2c8a3ef16ab7cbdb97ca281a7dd59fd997d2..d8aaf8bcaf9d1710488190214b5b5394606e89fb 100644
+--- a/app/lib/ui/settings/notification_settings.dart
++++ b/app/lib/ui/settings/notification_settings.dart
+@@ -300,6 +300,19 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
+                 selected: ref.watch(liveIslandChipModeProvider),
+                 onChanged: (m) => unawaited(ref.read(liveIslandChipModeProvider.notifier).set(m)),
+               ),
++            if (!ohos && !wordsForIos && prefs.live && liveSupported)
++              SettingsSwitchTile(
++                title: l10n.localeName.startsWith('zh')
++                    ? '灵动岛睦睦语态'
++                    : 'Mutsumi voice in the live activity',
++                subtitle: l10n.localeName.startsWith('zh')
++                    ? '展开卡片显示睦睦口吻的状态提示'
++                    : 'Use Mutsumi’s wording on the expanded card',
++                value: ref.watch(liveIslandMutsumiVoiceProvider),
++                onChanged: on
++                    ? (v) => unawaited(ref.read(liveIslandMutsumiVoiceProvider.notifier).set(v))
++                    : null,
++              ),
+           ],
+         ),
+         SettingsSection(

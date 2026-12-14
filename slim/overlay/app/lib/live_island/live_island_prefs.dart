@@ -52,6 +52,37 @@ class LiveChipModeController extends Notifier<LiveChipMode> {
 final liveIslandChipModeProvider =
     NotifierProvider<LiveChipModeController, LiveChipMode>(LiveChipModeController.new);
 
+class LiveIslandMutsumiVoiceController extends Notifier<bool> {
+  static const _prefsKey = 'live_island_mutsumi_voice';
+  final _preferences = SharedPreferences.getInstance();
+  bool _changed = false;
+
+  @override
+  bool build() {
+    unawaited(_restore());
+    return true;
+  }
+
+  Future<void> _restore() async {
+    final prefs = await _preferences;
+    if (ref.mounted && !_changed) state = prefs.getBool(_prefsKey) ?? true;
+  }
+
+  Future<void> set(bool enabled) async {
+    _changed = true;
+    state = enabled;
+    final prefs = await _preferences;
+    if (!await prefs.setBool(_prefsKey, enabled)) {
+      throw StateError('Could not save the Mutsumi live-island voice setting');
+    }
+  }
+}
+
+final liveIslandMutsumiVoiceProvider =
+    NotifierProvider<LiveIslandMutsumiVoiceController, bool>(
+      LiveIslandMutsumiVoiceController.new,
+    );
+
 class LiveTurnDetails {
   const LiveTurnDetails({
     required this.stepCount,

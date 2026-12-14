@@ -1,0 +1,17 @@
+{
+  "pack": "mutsumi",
+  "version": "1.1.0",
+  "stickers": [
+    { "id": "idle", "label": "呆呆看", "file": "idle.webp" },
+    { "id": "waiting", "label": "等人中", "file": "waiting.webp" },
+    { "id": "sleepy", "label": "好困", "file": "sleepy.webp" },
+    { "id": "working", "label": "认真干活", "file": "working.webp" },
+    { "id": "snacking", "label": "啃薯片", "file": "snacking.webp" },
+    { "id": "happy", "label": "开心", "file": "happy.webp" },
+    { "id": "proud", "label": "得意", "file": "proud.webp" },
+    { "id": "shy", "label": "害羞", "file": "shy.webp" },
+    { "id": "surprised", "label": "吓一跳", "file": "surprised.webp" },
+    { "id": "grumpy", "label": "鼓腮生气", "file": "grumpy.webp" },
+    { "id": "heart", "label": "比心", "file": "heart.webp" }
+  ]
+}

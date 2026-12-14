@@ -1,45 +1,52 @@
 diff --git a/app/lib/links/page_links.dart b/app/lib/links/page_links.dart
-index d1cfdca..4999cac 100644
+index d1cfdca..11d1f1e 100644
 --- a/app/lib/links/page_links.dart
 +++ b/app/lib/links/page_links.dart
-@@ -12,6 +12,7 @@
- // OS doesn't have yet says that instead.
- 
- import 'dart:async';
-+import '../slim/slim_flags.dart';
- 
- import 'package:flutter/material.dart';
+@@ -17,6 +17,7 @@ import 'package:flutter/material.dart';
  import 'package:flutter_riverpod/flutter_riverpod.dart';
-@@ -47,12 +48,18 @@ final _registeredPages = <String, Widget Function()>{};
+
+ import '../l10n/l10n.dart';
++import '../slim/slim_flags.dart';
+ import '../state/android_features.dart';
+ import '../ui/companion/companion_page.dart';
+ import '../ui/features/feature_catalog.dart';
+@@ -46,14 +47,25 @@ final _registeredPages = <String, Widget Function()>{};
+ /// registers the licences.
  void registerPageLink(String id, Widget Function() page) => _registeredPages[id] = page;
- 
- /// Every page a link may name.
+
+-/// Every page a link may name.
 -Set<String> get pageLinkIds => {
 -  ...SettingsIndex.linkIds,
 -  ...catalogPageLinks,
 -  companionPageLink,
 -  ..._registeredPages.keys,
--};
++// Settings also exposes individual rows and the upstream slim-mode picker.
++const _hiddenInSlim = {
++  ...slimHiddenPageLinkIds,
++  'engine',
++  'phone-unlocks',
++  'phone-confirm',
++  'phone-files',
++  'slim-mode',
+ };
+
++/// Every page a link may name.
 +Set<String> get pageLinkIds {
-+  final all = <String>{
-+    ...SettingsIndex.linkIds,
-+    ...catalogPageLinks,
-+    companionPageLink,
-+    ..._registeredPages.keys,
-+  };
++  final all = <String>{...SettingsIndex.linkIds, ...catalogPageLinks, companionPageLink, ..._registeredPages.keys};
 +  if (kSlimBuild) {
-+    all.removeAll(slimHiddenPageLinkIds);
++    all.removeAll(_hiddenInSlim);
 +  }
 +  return all;
 +}
- 
++
  /// The page id [uri] names: exactly `dshgo://open/<id>` (a trailing slash is
  /// fine) with an id from [pageLinkIds]; null otherwise.
-@@ -68,6 +75,7 @@ String? pageLinkId(Uri uri) {
+ String? pageLinkId(Uri uri) {
+@@ -68,6 +80,7 @@ String? pageLinkId(Uri uri) {
  /// The page for [id] ([pageLinkIds]); [sessionId] is the conversation open in
  /// the chat, as 全部功能 passes it.
  Widget? pageForId(String id, String? sessionId) {
-+  if (kSlimBuild && slimHiddenPageLinkIds.contains(id)) return null;
++  if (kSlimBuild && _hiddenInSlim.contains(id)) return null;
    if (settingsPageForLink(id, sessionId: sessionId) case final page?) return page;
    if (id == companionPageLink) return const CompanionPage(sections: true);
    if (_registeredPages[id] case final page?) return page();
@@ -168,37 +175,64 @@ index 7e85b2f..6c4a885 100644
      if (risky == null) return null;
      return StripRiskChip.permission(
 diff --git a/app/lib/ui/features/feature_catalog.dart b/app/lib/ui/features/feature_catalog.dart
-index e3c3ae2..098bdea 100644
+index 19feb56..b59f368 100644
 --- a/app/lib/ui/features/feature_catalog.dart
 +++ b/app/lib/ui/features/feature_catalog.dart
-@@ -8,6 +8,7 @@ import 'dart:async';
- import 'package:dsh_client/dsh_client.dart' show PluginBundle;
- import 'package:flutter/material.dart';
+@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
  import 'package:flutter_riverpod/flutter_riverpod.dart';
-+import '../../slim/slim_flags.dart';
- 
+
  import '../../l10n/l10n.dart';
++import '../../slim/slim_flags.dart';
  import '../../plugins/native/native_icons.dart';
-@@ -451,7 +452,21 @@ String get pluginFeatureSection => appL10n.catalogPlugins;
+ import '../../plugins/native/native_state.dart';
+ import '../../plugins/seams/seams.dart';
+@@ -451,22 +452,20 @@ String get pluginFeatureSection => appL10n.catalogPlugins;
+ /// What 精简模式's 社区 takes out of 全部功能.
+ const _communityItems = {'forum', 'community'};
+
+-/// [sections] without the forum and the groups.
+-List<FeatureSection> _withoutCommunity(List<FeatureSection> sections) => [
+-  for (final section in sections)
+-    if (section.items.any((item) => _communityItems.contains(item.id)))
+-      FeatureSection.localized(
+-        section.titleIn,
+-        [
+-          for (final item in section.items)
+-            if (!_communityItems.contains(item.id)) item,
+-        ],
+-        note: section.note,
+-        id: section.id,
+-      )
+-    else
+-      section,
+-];
++/// Keep section titles localized even after filtering the catalog.
++List<FeatureSection> _withoutItems(List<FeatureSection> sections, Set<String> hidden) {
++  final result = <FeatureSection>[];
++  for (final section in sections) {
++    final items = section.items.where((item) => !hidden.contains(item.id)).toList();
++    if (items.isEmpty) continue;
++    result.add(
++      items.length == section.items.length
++          ? section
++          : FeatureSection.localized(section.titleIn, items, note: section.note, id: section.id),
++    );
++  }
++  return result;
++}
+
  /// 全部功能's sections, with an entry per plugin panel the host has (`main`)
- /// at the end of 插件. Exactly [featureSections] without one (on Android).
+ /// at the end of 插件, and without 社区 when 精简模式 put it away. Exactly
+@@ -474,7 +473,11 @@ List<FeatureSection> _withoutCommunity(List<FeatureSection> sections) => [
  final featureSectionsProvider = Provider.autoDispose<List<FeatureSection>>((ref) {
--  final sections = ref.watch(androidSystemFeaturesProvider) ? featureSections : _sectionsWithoutAndroid;
-+  final baseSections = ref.watch(androidSystemFeaturesProvider) ? featureSections : _sectionsWithoutAndroid;
-+  final sections = !kSlimBuild
-+      ? baseSections
-+      : [
-+          for (final s in baseSections)
-+            FeatureSection(
-+              s.title,
-+              [
-+                for (final item in s.items)
-+                  if (!slimHiddenFeatureIds.contains(item.id)) item,
-+              ],
-+              note: s.note,
-+              id: s.id,
-+            ),
-+        ].where((s) => s.items.isNotEmpty).toList();
+   final base = ref.watch(androidSystemFeaturesProvider) ? featureSections : _sectionsWithoutAndroid;
+   final community = ref.watch(slimModeProvider.select((s) => s.shows(SlimFeature.community)));
+-  final sections = community ? base : _withoutCommunity(base);
++  final sections = kSlimBuild
++      ? _withoutItems(base, slimHiddenFeatureIds)
++      : community
++      ? base
++      : _withoutItems(base, _communityItems);
    final plan = ref.watch(seatPlanProvider(const SeatRequest(slot: Slots.main, placement: SeatPlacement.page)));
    final items = plan.visible;
    if (items.isEmpty) return sections;
@@ -348,18 +382,18 @@ index 42bd69b..5d0bc4d 100644
            ),
          ),
 diff --git a/app/lib/ui/remote/host_switcher.dart b/app/lib/ui/remote/host_switcher.dart
-index 72a38f6..a8fda25 100644
+index 7157f16..8a58c23 100644
 --- a/app/lib/ui/remote/host_switcher.dart
 +++ b/app/lib/ui/remote/host_switcher.dart
-@@ -7,6 +7,7 @@ import '../../l10n/l10n.dart';
+@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+ import '../../l10n/l10n.dart';
++import '../../slim/slim_flags.dart';
  import '../../runtime/local_footprint.dart';
  import '../../runtime/runtime_state.dart';
  import '../../state/connection_state.dart';
-+import '../../slim/slim_flags.dart';
- import '../../state/hosts_state.dart';
- import '../common/app_sheet.dart';
- import '../common/sheet_title_bar.dart';
-@@ -122,7 +123,7 @@ class HostSheet extends ConsumerWidget {
+@@ -124,7 +125,7 @@ class HostSheet extends ConsumerWidget {
                SheetGroup(
                  margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
                  children: [
@@ -368,14 +402,15 @@ index 72a38f6..a8fda25 100644
                      _HostRow(
                        host: HostRef.local,
                        title: l10n.commonThisPhone,
-@@ -162,6 +163,7 @@ class HostSheet extends ConsumerWidget {
+@@ -164,7 +165,7 @@ class HostSheet extends ConsumerWidget {
                SheetGroup(
                  margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
                  children: [
-+                  if (!kSlimBuild)
-                   SettingsTile(
-                     icon: AppIcons.pet,
-                     tinted: false,
+-                  if (companion)
++                  if (!kSlimBuild && companion)
+                     SettingsTile(
+                       icon: AppIcons.pet,
+                       tinted: false,
 diff --git a/app/lib/ui/settings/about_page.dart b/app/lib/ui/settings/about_page.dart
 index 46529e6..450a255 100644
 --- a/app/lib/ui/settings/about_page.dart
@@ -513,49 +548,29 @@ index 46529e6..450a255 100644
            padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
            child: Column(
 diff --git a/app/lib/ui/settings/interface_page.dart b/app/lib/ui/settings/interface_page.dart
-index 9abb0ac..4f909f3 100644
+index b01d377..734ca7a 100644
 --- a/app/lib/ui/settings/interface_page.dart
 +++ b/app/lib/ui/settings/interface_page.dart
-@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
- import 'package:flutter_riverpod/flutter_riverpod.dart';
- 
+@@ -11,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
+
  import '../../feel/feel.dart';
-+import '../../slim/slim_flags.dart';
  import '../../l10n/l10n.dart';
++import '../../slim/slim_flags.dart';
  import '../../state/android_features.dart';
  import '../../state/app_mode_state.dart';
-@@ -59,18 +60,19 @@ class InterfacePage extends ConsumerWidget {
+ import '../../state/engine_settings_state.dart';
+@@ -62,9 +63,9 @@ class InterfacePage extends ConsumerWidget {
      return AppPage.list(
        title: l10n.hubSettingsInterface,
        children: [
--        SettingsSection(
--          title: l10n.modeSheetTitle,
--          children: [
--            SettingsSegmentTile<AppMode>(
--              key: const ValueKey('interface-startup-mode'),
--              title: l10n.modeStartup,
--              segments: [for (final m in AppMode.values) PillSegment(m, appModeShortLabel(l10n, m))],
--              selected: startup,
--              onChanged: (m) => unawaited(ref.read(appModeProvider.notifier).setStartup(m)),
--            ),
--          ],
--        ),
-+        if (!kSlimBuild)
-+          SettingsSection(
-+            title: l10n.modeSheetTitle,
-+            children: [
-+              SettingsSegmentTile<AppMode>(
-+                key: const ValueKey('interface-startup-mode'),
-+                title: l10n.modeStartup,
-+                segments: [for (final m in AppMode.values) PillSegment(m, appModeShortLabel(l10n, m))],
-+                selected: startup,
-+                onChanged: (m) => unawaited(ref.read(appModeProvider.notifier).setStartup(m)),
-+              ),
-+            ],
-+          ),
-         SettingsSection(
-           title: l10n.hubInterfaceHome,
-           spot: Spots.uiMode,
+-        const SlimModeSection(),
++        if (!kSlimBuild) const SlimModeSection(),
+         // Nothing to choose with 伙伴 and 酒馆 both put away.
+-        if (modes.length > 1)
++        if (!kSlimBuild && modes.length > 1)
+           SettingsSection(
+             title: l10n.modeSheetTitle,
+             children: [
 diff --git a/app/lib/ui/settings/quick_panel_items_sheet.dart b/app/lib/ui/settings/quick_panel_items_sheet.dart
 index fe63810..dbccdad 100644
 --- a/app/lib/ui/settings/quick_panel_items_sheet.dart
@@ -582,55 +597,74 @@ index fe63810..dbccdad 100644
    late final Set<DrawerDestination> _ticked = {...ref.read(quickPanelProvider).items};
  
 diff --git a/app/lib/ui/settings/search/settings_search.dart b/app/lib/ui/settings/search/settings_search.dart
-index 78d7f1b..f59734d 100644
+index 1b97f4d..0de9204 100644
 --- a/app/lib/ui/settings/search/settings_search.dart
 +++ b/app/lib/ui/settings/search/settings_search.dart
 @@ -4,6 +4,7 @@
- // there. docs/design/settings-ia.md §4.5.
- 
+ // there.
+
  import '../../../l10n/l10n.dart';
 +import '../../../slim/slim_flags.dart';
  import '../../features/feature_catalog.dart' show FeatureItem, FeatureSection;
  import '../index/spots.dart';
- 
-@@ -183,6 +184,7 @@ class SettingsSearchIndex {
-     if (q.isEmpty) return const [];
-     final hits = <SearchHit>[];
-     for (final entry in _spots) {
-+      if (kSlimBuild && (entry.spot == Spots.star || slimHiddenSettingsPageNames.contains(entry.spot.page.name))) continue;
-       final best = _best(q, entry.langs);
-       if (best == null) continue;
-       hits.add(
-@@ -195,6 +197,7 @@ class SettingsSearchIndex {
-       );
+
+@@ -146,6 +147,17 @@ class SettingsSearchIndex {
+   }) {
+     final harmony = !androidFeatures && !ios;
+     for (final spot in spots) {
++      if (kSlimBuild) {
++        // Entries live on the parent page; check the destination and its ancestors.
++        if (spot == Spots.star ||
++            spot == Spots.community ||
++            spot == Spots.slimMode ||
++            spot == Spots.permissionPhoneConfirm ||
++            spot == Spots.phoneFiles ||
++            SettingsIndex.chain(spot.opens ?? spot.page).any((id) => slimHiddenSettingsPageNames.contains(id.name))) {
++          continue;
++        }
++      }
+       if (!androidFeatures && SettingsIndex.androidOnly(spot) && !(ios && spot.iosToo)) continue;
+       if ((androidFeatures || ios) && spot.ohosOnly) continue;
+       if (ios && spot.iosLacks) continue;
+@@ -162,6 +174,7 @@ class SettingsSearchIndex {
      }
-     for (final entry in _features) {
-+      if (kSlimBuild && slimHiddenFeatureIds.contains(entry.item.id)) continue;
-       final best = _best(q, entry.langs);
-       if (best == null) continue;
-       hits.add(SearchHit._(feature: entry.item, section: entry.section, match: best.$1, score: best.$1.score));
+     for (final section in features) {
+       for (final item in section.items) {
++        if (kSlimBuild && slimHiddenFeatureIds.contains(item.id)) continue;
+         // Cards that open a settings page are found as that page.
+         if (SettingsIndex.linkIds.contains(item.id)) continue;
+         _features.add((
 diff --git a/app/lib/ui/settings/settings_screen.dart b/app/lib/ui/settings/settings_screen.dart
-index fabecec..694d6ba 100644
+index 0f4d968..699b71b 100644
 --- a/app/lib/ui/settings/settings_screen.dart
 +++ b/app/lib/ui/settings/settings_screen.dart
-@@ -14,6 +14,7 @@ import '../../state/connection_state.dart';
- import '../../state/easter_egg_state.dart';
- import '../../state/engine_settings_state.dart';
- import '../../state/features_state.dart';
+@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+ import '../../l10n/l10n.dart';
 +import '../../slim/slim_flags.dart';
- import '../../state/hosts_state.dart';
- import '../../state/phone_state.dart';
- import '../../state/plugins_state.dart';
-@@ -146,7 +147,7 @@ class SettingsScreen extends ConsumerWidget {
+ import '../../runtime/local_footprint.dart';
+ import '../../runtime/runtime_state.dart';
+ import '../../state/account_state.dart';
+@@ -114,7 +115,7 @@ class SettingsScreen extends ConsumerWidget {
+         ? (replyPrefsSummary(ref) == null ? l10n.commonNotSet : l10n.hubValueSet)
+         : null;
+     // 能力.
+-    final phone = android || ios ? ref.watch(phoneProvider) : null;
++    final phone = !kSlimBuild && (android || ios) ? ref.watch(phoneProvider) : null;
+     final phoneValue = phone == null || !phone.loaded || !phone.status.ready
+         ? null
+         : !phone.status.enabled
+@@ -149,7 +150,7 @@ class SettingsScreen extends ConsumerWidget {
            ),
          ),
          const SettingsOverview(),
--        const WhaleIslandSettingsBanner(),
-+        if (!kSlimBuild) const WhaleIslandSettingsBanner(),
+-        if (slim.shows(SlimFeature.whaleIsland)) const WhaleIslandSettingsBanner(),
++        if (!kSlimBuild && slim.shows(SlimFeature.whaleIsland)) const WhaleIslandSettingsBanner(),
          SettingsSection(
            title: l10n.hubGroupAi,
            children: [
-@@ -175,7 +176,7 @@ class SettingsScreen extends ConsumerWidget {
+@@ -178,7 +179,7 @@ class SettingsScreen extends ConsumerWidget {
          SettingsSection(
            title: l10n.hubGroupCapabilities,
            children: [
@@ -639,7 +673,7 @@ index fabecec..694d6ba 100644
                SettingsTile(
                  icon: AppIcons.phoneControl,
                  tint: SettingsHues.abilities,
-@@ -183,7 +184,7 @@ class SettingsScreen extends ConsumerWidget {
+@@ -186,7 +187,7 @@ class SettingsScreen extends ConsumerWidget {
                  value: text(phoneValue, color: phoneValue == l10n.hubValueOneStep ? colors.warning : null),
                  onTap: () => _push(context, const PhoneControlScreen()),
                )
@@ -648,16 +682,25 @@ index fabecec..694d6ba 100644
                SettingsTile(
                  icon: AppIcons.phoneControl,
                  tint: SettingsHues.abilities,
-@@ -242,7 +243,7 @@ class SettingsScreen extends ConsumerWidget {
+@@ -238,7 +239,7 @@ class SettingsScreen extends ConsumerWidget {
                value: settings.foldCompletedTurns,
                onChanged: (v) => unawaited(notifier.setFoldCompletedTurns(v)),
              ),
--            const PetEntryTile(tint: SettingsHues.appearance),
-+            if (!kSlimBuild) const PetEntryTile(tint: SettingsHues.appearance),
+-            if (slim.shows(SlimFeature.pets)) const PetEntryTile(tint: SettingsHues.appearance),
++            if (!kSlimBuild && slim.shows(SlimFeature.pets)) const PetEntryTile(tint: SettingsHues.appearance),
            ],
          ),
          SettingsSection(
-@@ -286,13 +287,14 @@ class SettingsScreen extends ConsumerWidget {
+@@ -248,7 +249,7 @@ class SettingsScreen extends ConsumerWidget {
+               icon: AppIcons.swap,
+               tint: SettingsHues.general,
+               spot: SettingsIndex.entry(SettingsPageId.interface),
+-              value: Text(slim.on ? l10n.slimInterfaceValue(uiMode.label) : uiMode.label),
++              value: Text(!kSlimBuild && slim.on ? l10n.slimInterfaceValue(uiMode.label) : uiMode.label),
+               onTap: () => _push(context, const InterfacePage()),
+             ),
+             const LanguageSettingsTile(tint: SettingsHues.general),
+@@ -282,13 +283,14 @@ class SettingsScreen extends ConsumerWidget {
          SettingsSection(
            title: l10n.hubGroupHosts,
            children: [
@@ -679,27 +722,16 @@ index fabecec..694d6ba 100644
              SettingsTile(
                icon: AppIcons.remoteHosts,
                tint: SettingsHues.hosts,
-@@ -321,12 +323,13 @@ class SettingsScreen extends ConsumerWidget {
+@@ -317,7 +319,7 @@ class SettingsScreen extends ConsumerWidget {
                  value: Text(l10n.askAiTooltip),
                  onTap: () => unawaited(askAi(context, AskAiTopic.overview)),
                ),
--            SettingsTile(
--              icon: AppIcons.community,
--              tint: SettingsHues.help,
--              spot: Spots.community,
--              onTap: () => _push(context, communityPage()),
--            ),
-+            if (!kSlimBuild)
-+              SettingsTile(
-+                icon: AppIcons.community,
-+                tint: SettingsHues.help,
-+                spot: Spots.community,
-+                onTap: () => _push(context, communityPage()),
-+              ),
-             SettingsTile(
-               icon: AppIcons.diagnostics,
-               tint: SettingsHues.help,
-@@ -339,7 +342,7 @@ class SettingsScreen extends ConsumerWidget {
+-            if (slim.shows(SlimFeature.community))
++            if (!kSlimBuild && slim.shows(SlimFeature.community))
+               SettingsTile(
+                 icon: AppIcons.community,
+                 tint: SettingsHues.help,
+@@ -336,7 +338,7 @@ class SettingsScreen extends ConsumerWidget {
                spot: SettingsIndex.entry(SettingsPageId.about),
                value: newVersion
                    ? UpdateBadge(l10n.hubAboutNewVersion)
@@ -708,7 +740,7 @@ index fabecec..694d6ba 100644
                    ? StargazerHubPill(version: update.current.name)
                    : Text(update.current.name, style: AppType.tabular(Theme.of(context).textTheme.bodyMedium!)),
                onTap: () => _push(context, const AboutPage()),
-@@ -488,11 +491,13 @@ class _SettingsOverviewState extends ConsumerState<SettingsOverview> {
+@@ -485,11 +487,13 @@ class _SettingsOverviewState extends ConsumerState<SettingsOverview> {
              ? l10n.hubSettingsHostSemantics(title, hostLink)
              : l10n.hubSettingsAccountSemantics(title, subtitle),
          onTap: () => _push(hostLink != null ? const RemoteScreen() : const AccountPage()),
@@ -728,7 +760,7 @@ index fabecec..694d6ba 100644
      );
    }
 diff --git a/app/lib/ui/shell/root_gate.dart b/app/lib/ui/shell/root_gate.dart
-index 00b4482..9978954 100644
+index 448d3de..34291db 100644
 --- a/app/lib/ui/shell/root_gate.dart
 +++ b/app/lib/ui/shell/root_gate.dart
 @@ -13,6 +13,7 @@ import '../../diagnostics/diagnostics_publish.dart';
@@ -739,59 +771,59 @@ index 00b4482..9978954 100644
  import '../../share_code/guest_fs.dart';
  import '../../state/android_features.dart';
  import '../../state/app_mode_state.dart';
-@@ -400,7 +401,7 @@ class _RootGateState extends ConsumerState<RootGate> {
+@@ -273,7 +274,7 @@ class _RootGateState extends ConsumerState<RootGate> {
+   Future<void> _useRemote() async {
+     if (_pickingRemote) return;
+     // Picked on first run's choice: 要精简一点吗 follows, as it does for 本机.
+-    final fromChoice = _chooseRuntime && !_beside && _step == OnboardingStep.runtime;
++    final fromChoice = !kSlimBuild && _chooseRuntime && !_beside && _step == OnboardingStep.runtime;
+     _pickingRemote = true;
+     _observeSetup(UsageOperation.onboardingRemote);
+     try {
+@@ -444,7 +445,7 @@ class _RootGateState extends ConsumerState<RootGate> {
            chooseRuntime: _chooseRuntime,
            beside: _beside,
            onLocal: _chooseRuntime ? _chooseLocal : null,
 -          onTavern: _chooseRuntime ? _chooseTavern : null,
 +          onTavern: !kSlimBuild && _chooseRuntime ? _chooseTavern : null,
+           onSlimDone: _afterSlim,
            onAppearanceDone: _afterAppearance,
            onAccessDone: _afterAccess,
-           onFinished: _afterFinishing,
 diff --git a/app/lib/ui/shell/sessions_drawer.dart b/app/lib/ui/shell/sessions_drawer.dart
-index ff8b863..4fcc110 100644
+index 00f0323..2340fe0 100644
 --- a/app/lib/ui/shell/sessions_drawer.dart
 +++ b/app/lib/ui/shell/sessions_drawer.dart
 @@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
- 
+
  import '../../feel/feel.dart';
  import '../../l10n/l10n.dart';
 +import '../../slim/slim_flags.dart';
  import '../../runtime/runtime_bridge.dart';
  import '../../runtime/runtime_state.dart';
  import '../../runtime/local_footprint.dart';
-@@ -202,13 +203,14 @@ class SessionsDrawer extends ConsumerWidget {
-         trailing: switcher ? null : _ViewOptionsKey(onClose: onClose, besideSearch: true),
-       ),
-       // 伙伴小屋 has a fixed place here, whatever list or host is showing.
--      CompanionDrawerRow(
--        onTap: () {
--          Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const CompanionPage(sections: true)));
--          // Close once the page covers us, so "back" lands on the chat.
--          Future<void>.delayed(AppMotion.slow, onClose);
--        },
--      ),
-+      if (!kSlimBuild)
-+        CompanionDrawerRow(
-+          onTap: () {
-+            Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const CompanionPage(sections: true)));
-+            // Close once the page covers us, so "back" lands on the chat.
-+            Future<void>.delayed(AppMotion.slow, onClose);
-+          },
-+        ),
-       // The workspace switcher (once the host's workspace list has
-       // arrived) and the list's options, then the status filters. With no
-       // switcher the options sit beside the search bar instead of alone on an
-@@ -489,7 +491,7 @@ class _SessionList extends ConsumerWidget {
+@@ -159,8 +160,8 @@ class SessionsDrawer extends ConsumerWidget {
+         ref.watch(workspacesProvider.select((s) => s.ready)) || ref.watch(drawerScopeProvider)?.readOnly == true;
+     // 精简模式: her row goes with her room, and 模式 with the last mode besides 工作
+     // (网页界面 is still in 设置 › 界面).
+-    final companion = ref.watch(slimModeProvider.select((s) => s.shows(SlimFeature.companion)));
+-    final modes = ref.watch(slimModeProvider.select((s) => s.modes.length > 1));
++    final companion = !kSlimBuild && ref.watch(slimModeProvider.select((s) => s.shows(SlimFeature.companion)));
++    final modes = !kSlimBuild && ref.watch(slimModeProvider.select((s) => s.modes.length > 1));
+     final top = <Widget>[
+       AnimatedSwitcher(
+         duration: quick,
+@@ -507,8 +508,8 @@ class _SessionList extends ConsumerWidget {
+     }
      // DS Bot's conversations (its Bots' chats, groups, members' sessions)
      // fold into one row that opens the Bot pages.
-     final botReady = ref.watch(dsBotProvider.select((s) => s.ready));
+-    final botReady = ref.watch(dsBotProvider.select((s) => s.ready));
 -    final showBots = scope.bots.isNotEmpty || (workspace == null && botReady);
++    final botReady = !kSlimBuild && ref.watch(dsBotProvider.select((s) => s.ready));
 +    final showBots = !kSlimBuild && (scope.bots.isNotEmpty || (workspace == null && botReady));
      if (scope.sessions.isEmpty && !showBots && ref.watch(drawerViewProvider).folders.isEmpty) {
        if (scope.readOnly) return _Centered(child: Text(readListStatusText(scope.status)));
        return workspace == null ? const _EmptyState() : const _WorkspaceEmptyState();
-@@ -891,7 +893,7 @@ class _EmptyState extends ConsumerWidget {
+@@ -910,7 +911,7 @@ class _EmptyState extends ConsumerWidget {
          actionLabel: l10n.shellStartEngine,
          onAction: () => unawaited(EngineControl.ensureStarted(ProviderScope.containerOf(context))),
        ),
