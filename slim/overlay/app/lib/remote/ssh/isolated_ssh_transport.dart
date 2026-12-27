@@ -47,7 +47,7 @@ class IsolatedSshWorker {
       <String, Object?>{
         'handshake': handshake.sendPort,
         'main': recv.sendPort,
-        'isEnglish': AppLocale.isEnglish,
+        'locale': AppLocale.current.languageCode,
       },
       debugName: 'ssh-tunnel-worker',
       onExit: exitPort.sendPort,
@@ -86,7 +86,7 @@ class IsolatedSshWorker {
       });
       final map = res as Map<Object?, Object?>;
       final id = map['transportId'] as int;
-      final transport = IsolatedSshTransport._(this, id);
+      final transport = IsolatedSshTransport._(this, id, map['windowsHost'] as bool);
       _transports[id] = transport;
       return transport;
     } finally {
@@ -131,14 +131,6 @@ class IsolatedSshWorker {
       map['stdout'] as String,
       map['stderr'] as String,
     );
-  }
-
-  Future<void> _probeTunnel(int transportId, String host, int port) async {
-    await _call(_nextReqId++, 'probeTunnel', {
-      'transportId': transportId,
-      'host': host,
-      'port': port,
-    });
   }
 
   Future<void> _ping(int transportId, Duration timeout) async {
@@ -269,8 +261,11 @@ class IsolatedSshWorker {
 }
 
 /// Main-isolate proxy for a [DartSshTransport] living in [IsolatedSshWorker].
-class IsolatedSshTransport implements SshTransport, RemoteBootstrapShell {
-  IsolatedSshTransport._(this._worker, this.id);
+class IsolatedSshTransport implements SshTransport, RemoteBootstrapShell, RemotePlatformShell, SshExecTransport {
+  IsolatedSshTransport._(this._worker, this.id, this.windowsHost);
+
+  @override
+  final bool windowsHost;
 
   final IsolatedSshWorker _worker;
   final int id;
@@ -290,13 +285,21 @@ class IsolatedSshTransport implements SshTransport, RemoteBootstrapShell {
   Future<RemoteExecResult> runBootstrap(String script, {required Duration timeout}) =>
       _worker._run(id, script, timeout, bootstrap: true);
 
-  /// Probes reachability of [host]:[port] inside the worker isolate (opening
-  /// and immediately closing the remote channel there). Actual data forwarding
-  /// runs directly inside the worker's [LocalForwarder].
+  // Agent hosts use real bidirectional channels as well as the DSH port probe.
   @override
   Future<TunnelChannel> openTunnel(String host, int port) async {
-    await _worker._probeTunnel(id, host, port);
-    return const _ProbedTunnelChannel();
+    final key = await _worker._call(_worker._nextReqId++, 'openTunnel', {
+      'transportId': id, 'host': host, 'port': port,
+    }) as int;
+    return _TunnelProxy(_worker, key);
+  }
+
+  @override
+  Future<SshExecChannel> execute(String command, {Duration timeout = const Duration(seconds: 30)}) async {
+    final key = await _worker._call(_worker._nextReqId++, 'execute', {
+      'transportId': id, 'command': command, 'timeoutMs': timeout.inMilliseconds,
+    }) as int;
+    return _ExecProxy(_worker, key);
   }
 
   @override
@@ -312,34 +315,101 @@ class IsolatedSshTransport implements SshTransport, RemoteBootstrapShell {
   void close() => _worker._closeTransport(id);
 }
 
-class _ProbedTunnelChannel implements TunnelChannel {
-  const _ProbedTunnelChannel();
+// Pull one chunk at a time so a paused socket/upload consumer cannot queue the
+// rest of its output in the UI isolate. Writes await the real SSH channel.
+class _ChannelProxy {
+  _ChannelProxy(this.worker, this.key);
+  final IsolatedSshWorker worker;
+  final int key;
 
-  @override
-  Stream<Uint8List> get stream => const Stream<Uint8List>.empty();
+  Future<Object?> call(String method, [Object? data]) =>
+      worker._call(worker._nextReqId++, 'channel', {'key': key, 'method': method, 'data': data});
 
-  @override
-  StreamSink<List<int>> get sink => _NullByteSink();
-
-  @override
-  void destroy() {}
+  Stream<Uint8List> read(String method) async* {
+    while (true) {
+      final bytes = await call(method) as Uint8List?;
+      if (bytes == null) return;
+      yield bytes;
+    }
+  }
 }
 
-class _NullByteSink implements StreamSink<List<int>> {
+class _TunnelProxy extends _ChannelProxy implements TunnelChannel {
+  _TunnelProxy(super.worker, super.key);
   @override
-  void add(List<int> event) {}
+  late final Stream<Uint8List> stream = read('stdout');
+  @override
+  Future<void> write(List<int> bytes) async { await call('write', bytes); }
+  @override
+  Future<void> end() async { await call('end'); }
+  @override
+  void destroy() => worker._cmdPort.send({'op': 'destroyTunnel', 'key': key});
+}
 
+class _ExecProxy extends _ChannelProxy implements SshExecChannel {
+  _ExecProxy(super.worker, super.key);
   @override
-  void addError(Object error, [StackTrace? stackTrace]) {}
+  late final Stream<Uint8List> stdout = read('stdout');
+  @override
+  late final Stream<Uint8List> stderr = read('stderr');
+  @override
+  int? exitCode;
+  @override
+  String? exitSignal;
+  @override
+  late final Future<void> done = _wait();
+  Future<void> _wait() async {
+    final exit = await call('wait') as List<Object?>;
+    exitCode = exit[0] as int?;
+    exitSignal = exit[1] as String?;
+  }
+  @override
+  Future<void> write(Uint8List bytes) async { await call('write', bytes); }
+  @override
+  Future<void> endStdin() async { await call('end'); }
+  @override
+  Future<void> close() async { await call('close'); }
+}
 
-  @override
-  Future<void> addStream(Stream<List<int>> stream) => stream.drain<void>();
+// Both v2.3.3 interfaces live entirely on the SSH isolate. No socket, key or
+// platform object is transferred; only output chunks, acknowledgements and exit status.
+class _WorkerChannel {
+  _WorkerChannel.tunnel(TunnelChannel channel)
+      : tunnel = channel, exec = null, out = StreamIterator(channel.stream), err = null;
+  _WorkerChannel.exec(SshExecChannel channel)
+      : exec = channel, tunnel = null, out = StreamIterator(channel.stdout), err = StreamIterator(channel.stderr);
+  final TunnelChannel? tunnel;
+  final SshExecChannel? exec;
+  final StreamIterator<Uint8List> out;
+  final StreamIterator<Uint8List>? err;
 
-  @override
-  Future<void> close() async {}
-
-  @override
-  Future<void> get done async {}
+  Future<Object?> invoke(String method, Object? data) async {
+    switch (method) {
+      case 'stdout':
+      case 'stderr':
+        final iterator = method == 'stdout' ? out : err!;
+        return await iterator.moveNext() ? iterator.current : null;
+      case 'write':
+        final bytes = data as List<int>;
+        if (tunnel case final channel?) {
+          await channel.write(bytes);
+        } else {
+          await exec!.write(bytes as Uint8List);
+        }
+        return null;
+      case 'end':
+        await (tunnel?.end() ?? exec!.endStdin());
+        return null;
+      case 'wait':
+        await exec!.done;
+        return [exec!.exitCode, exec!.exitSignal];
+      case 'close':
+        await exec!.close();
+        return null;
+      default:
+        throw StateError('Invalid SSH channel method: $method');
+    }
+  }
 }
 
 // -----------------------------------------------------------------------------
@@ -357,6 +427,7 @@ Map<String, Object?> _encodeError(Object e) {
       'diagnosticCode': e.diagnosticCode?.index,
     };
   }
+  if (e is SshExecClosed) return <String, Object?>{'type': 'SshExecClosed'};
   if (e is TunnelRefused) {
     return <String, Object?>{'type': 'TunnelRefused', 'detail': '${e.cause ?? ''}'};
   }
@@ -383,6 +454,8 @@ Object _decodeError(Object? raw) {
         retryable: raw['retryable'] == true,
         diagnosticCode: diagIdx == null ? null : HostLinkDiagnosticCode.values[diagIdx],
       );
+    case 'SshExecClosed':
+      return const SshExecClosed();
     case 'TunnelRefused':
       return TunnelRefused(raw['detail']);
     case 'TimeoutException':
@@ -400,14 +473,15 @@ Object _decodeError(Object? raw) {
 void _sshWorkerEntry(Map<String, Object?> init) {
   final handshake = init['handshake'] as SendPort;
   final mainPort = init['main'] as SendPort;
-  final isEnglish = init['isEnglish'] == true;
-  AppLocale.use(isEnglish ? AppLocale.en : AppLocale.zhCN);
+  AppLocale.use(AppLocale.all.firstWhere((locale) => locale.languageCode == init['locale']));
 
   final cmdRecv = ReceivePort();
   handshake.send(cmdRecv.sendPort);
 
   final transports = <int, DartSshTransport>{};
   final verifyPending = <int, Completer<Map<Object?, Object?>>>{};
+  final channels = <int, _WorkerChannel>{};
+  int nextChannel = 1;
   int nextTransportId = 1;
   int nextVerifyId = 1;
 
@@ -515,7 +589,7 @@ void _sshWorkerEntry(Map<String, Object?> init) {
                 }
               }),
             );
-            replyOk(reqId, <String, Object?>{'transportId': tid});
+            replyOk(reqId, <String, Object?>{'transportId': tid, 'windowsHost': transport.windowsHost});
           } catch (e) {
             replyErr(reqId, e);
           }
@@ -575,23 +649,38 @@ void _sshWorkerEntry(Map<String, Object?> init) {
             replyErr(reqId, e);
           }
         }());
-      case 'probeTunnel':
+      case 'openTunnel':
+      case 'execute':
         final reqId = raw['id'] as int;
-        final tid = raw['transportId'] as int;
-        final host = raw['host'] as String;
-        final port = raw['port'] as int;
         unawaited(() async {
-          final t = transports[tid];
-          if (t == null) {
-            replyErr(reqId, StateError('SSH transport closed'));
-            return;
-          }
           try {
-            final channel = await t.openTunnel(host, port);
-            channel.destroy();
-            replyOk(reqId);
-          } catch (e) {
-            replyErr(reqId, e);
+            final transport = transports[raw['transportId']]!;
+            final channel = op == 'openTunnel'
+                ? _WorkerChannel.tunnel(await transport.openTunnel(raw['host'] as String, raw['port'] as int))
+                : _WorkerChannel.exec(await transport.execute(raw['command'] as String,
+                    timeout: Duration(milliseconds: raw['timeoutMs'] as int)));
+            final key = nextChannel++;
+            channels[key] = channel;
+            replyOk(reqId, key);
+          } catch (error) {
+            replyErr(reqId, error);
+          }
+        }());
+      case 'destroyTunnel':
+        channels.remove(raw['key'])?.tunnel?.destroy();
+      case 'channel':
+        final reqId = raw['id'] as int;
+        unawaited(() async {
+          try {
+            final method = raw['method'] as String;
+            final channel = method == 'close' ? channels.remove(raw['key']) : channels[raw['key']];
+            if (channel == null) {
+              if (method == 'close') { replyOk(reqId); return; }
+              throw const SshExecClosed();
+            }
+            replyOk(reqId, await channel.invoke(method, raw['data']));
+          } catch (error) {
+            replyErr(reqId, error);
           }
         }());
       case 'ping':

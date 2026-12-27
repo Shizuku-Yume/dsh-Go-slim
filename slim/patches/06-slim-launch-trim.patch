@@ -1,5 +1,5 @@
 diff --git a/app/lib/launch/launch_motion.dart b/app/lib/launch/launch_motion.dart
-index 55f4ede..39a8756 100644
+index 55f4edeb..39a87567 100644
 --- a/app/lib/launch/launch_motion.dart
 +++ b/app/lib/launch/launch_motion.dart
 @@ -7,7 +7,7 @@
@@ -12,7 +12,7 @@ index 55f4ede..39a8756 100644
    /// A custom launch screen fading in over the system's picture.
    static const customIn = Duration(milliseconds: 360);
 diff --git a/app/lib/ui/launch/launch_overlay.dart b/app/lib/ui/launch/launch_overlay.dart
-index 6ff3e9e..cc0aed0 100644
+index 6ff3e9e2..cc0aed05 100644
 --- a/app/lib/ui/launch/launch_overlay.dart
 +++ b/app/lib/ui/launch/launch_overlay.dart
 @@ -152,6 +152,8 @@ class LaunchOverlay extends StatefulWidget {
